@@ -98,6 +98,32 @@ def parse_retry_after(header_value: str | None) -> int | None:
         return None
 
 
+def normalize_product_url(raw_input: str) -> str:
+    """
+    Extract and normalize a product URL from user input.
+
+    Supports raw URLs, mobile share-sheet text containing an embedded URL, and
+    scheme-less supported domains (e.g. 'dl.flipkart.com/s/...').
+    """
+    text = (raw_input or "").strip()
+    if not text:
+        return ""
+
+    http_match = re.search(r"https?://[^\s<>\"']+", text, re.I)
+    if http_match:
+        return http_match.group(0).rstrip(".,);")
+
+    domain_match = re.search(
+        r"\b(?:[a-z0-9-]+\.)*(?:amazon\.in|amzn\.in|amzn\.to|flipkart\.com|fkrt\.it|fkrt\.co|meesho\.com)[^\s<>\"']*",
+        text,
+        re.I,
+    )
+    if domain_match:
+        return "https://" + domain_match.group(0).rstrip(".,);")
+
+    return text
+
+
 def is_valid_http_url(url: str) -> bool:
     """Return True if the string is a well-formed HTTP or HTTPS URL."""
     if not url or not isinstance(url, str):
@@ -108,26 +134,38 @@ def is_valid_http_url(url: str) -> bool:
 
 def detect_platform(url: str) -> str | None:
     """Identify supported Indian e-commerce platform from URL hostname."""
-    if not is_valid_http_url(url):
+    normalized = normalize_product_url(url)
+    if not is_valid_http_url(normalized):
         return None
-    host = urlparse(url.strip()).netloc.lower().split(":")[0]
+    host = urlparse(normalized).netloc.lower().split(":")[0]
     if host.startswith("www."):
         host = host[4:]
 
-    if host in {"amazon.in", "amzn.in", "amzn.to"} or host.endswith(".amazon.in"):
-        return "Amazon India"
-    if host in {"flipkart.com", "dl.flipkart.com", "m.flipkart.com"} or host.endswith(
-        ".flipkart.com"
+    if host in {"amazon.in", "amzn.in", "amzn.to", "m.amazon.in"} or host.endswith(
+        ".amazon.in"
     ):
+        return "Amazon India"
+    if host in {
+        "flipkart.com",
+        "dl.flipkart.com",
+        "m.flipkart.com",
+        "fkrt.it",
+        "fkrt.co",
+    } or host.endswith(".flipkart.com"):
         return "Flipkart"
-    if host in {"meesho.com"} or host.endswith(".meesho.com"):
+    if host in {
+        "meesho.com",
+        "m.meesho.com",
+        "lt.meesho.com",
+        "app.meesho.com",
+    } or host.endswith(".meesho.com"):
         return "Meesho"
     return None
 
 
 def validate_url(url: str) -> tuple[bool, str | None, str]:
     """Validate URL format and check whether it belongs to a supported platform."""
-    cleaned = (url or "").strip()
+    cleaned = normalize_product_url(url)
     if not cleaned:
         return False, None, "Please enter a product URL."
     if not is_valid_http_url(cleaned):
@@ -331,7 +369,7 @@ class BasePlatformAdapter(ABC):
         structured JSON-LD reviews without bypassing CAPTCHAs, rate limits, or
         anti-bot protections.
         """
-        cleaned_url = url.strip()
+        cleaned_url = normalize_product_url(url)
         product_id = self.extract_product_id(cleaned_url)
         inferred_name = self._infer_name_from_url(cleaned_url, product_id)
 
@@ -379,6 +417,16 @@ class BasePlatformAdapter(ABC):
                 message=f"Network error contacting {self.platform_name}: {exc}",
             )
 
+        # If a short URL redirected to a canonical product URL, extract richer metadata
+        final_url = getattr(response, "url", None)
+        if isinstance(final_url, str) and is_valid_http_url(final_url):
+            resolved_id = self.extract_product_id(final_url)
+            if resolved_id:
+                product_id = resolved_id
+            resolved_name = self._infer_name_from_url(final_url, product_id)
+            if resolved_name and not resolved_name.startswith(f"{self.platform_name} Product"):
+                inferred_name = resolved_name
+
         if response.status_code in {404, 410}:
             return AdapterResult(
                 status=RetrievalStatus.UNAVAILABLE,
@@ -412,9 +460,10 @@ class BasePlatformAdapter(ABC):
                 http_status=429,
                 retry_after_seconds=retry_after,
                 message=(
-                    f"{self.platform_name} rate-limited automated requests (HTTP 429).{wait_note} "
+                    f"Identified product '{inferred_name}' on {self.platform_name}, but "
+                    f"{self.platform_name} rate-limited automated review retrieval (HTTP 429).{wait_note} "
                     "Rate limits and anti-bot controls are respected and never bypassed. "
-                    "Use CSV Upload, Manual Paste, or Sample Data below."
+                    "Supply reviews via CSV Upload or Manual Paste below to complete sentiment analysis."
                 ),
             )
 
@@ -433,8 +482,9 @@ class BasePlatformAdapter(ABC):
                 http_status=response.status_code,
                 retry_after_seconds=retry_after,
                 message=(
+                    f"Identified product '{inferred_name}' on {self.platform_name}, but "
                     f"{self.platform_name} restricted automated access (HTTP {response.status_code}). "
-                    "Anti-bot protections are never bypassed. Use CSV Upload, Manual Paste, or Sample Data below."
+                    "Anti-bot protections are never bypassed. Supply reviews via CSV Upload or Manual Paste below."
                 ),
             )
 
@@ -449,6 +499,7 @@ class BasePlatformAdapter(ABC):
                 source_detail=f"{self.platform_name} Public Page Check",
                 http_status=response.status_code,
                 message=(
+                    f"Identified product '{inferred_name}' on {self.platform_name}, but "
                     f"{self.platform_name} returned a temporary server error (HTTP {response.status_code}). "
                     "Please upload a CSV or paste reviews manually."
                 ),
@@ -468,8 +519,9 @@ class BasePlatformAdapter(ABC):
                 source_detail=f"{self.platform_name} Public Page Check",
                 http_status=response.status_code,
                 message=(
-                    f"{self.platform_name} presented a CAPTCHA or bot-verification gate. "
-                    "Use CSV Upload or Manual Review Paste to analyze reviews ethically."
+                    f"Identified product '{inferred_name}' on {self.platform_name}, but "
+                    f"{self.platform_name} presented a CAPTCHA or bot-verification gate so live reviews could not be retrieved. "
+                    "Use CSV Upload or Manual Review Paste below to complete sentiment analysis."
                 ),
             )
 
@@ -567,15 +619,25 @@ class BasePlatformAdapter(ABC):
         return product_name, extracted_reviews
 
     def _infer_name_from_url(self, url: str, product_id: str | None) -> str:
-        """Build a readable fallback product name from the URL path."""
+        """Build a readable fallback product name from the URL slug, skipping short codes."""
+        ignored_segments = {"dp", "gp", "product", "p", "dl", "s", "d", "product-reviews"}
         path_parts = [p for p in urlparse(url).path.split("/") if p]
         for part in path_parts:
-            if part not in {"dp", "gp", "product", "p", "dl", "product-reviews"} and not re.fullmatch(
-                r"[A-Z0-9]{10}", part
+            low = part.lower()
+            if low in ignored_segments:
+                continue
+            if re.fullmatch(r"[A-Z0-9]{10}", part, re.I):
+                continue
+            if re.fullmatch(r"itm[a-z0-9]+", part, re.I):
+                continue
+            # Skip opaque short-link tokens like Z3bW11uuuN (no hyphen/underscore and mixed digits/case)
+            if "-" not in part and "_" not in part and (
+                any(ch.isdigit() for ch in part) or len(part) <= 12
             ):
-                readable = re.sub(r"[-_]+", " ", part).strip()
-                if len(readable) >= 4:
-                    return readable[:80].title()
+                continue
+            readable = re.sub(r"[-_]+", " ", part).strip()
+            if len(readable) >= 4:
+                return readable[:80].title()
         if product_id:
             return f"{self.platform_name} Product ({product_id})"
         return f"{self.platform_name} Product"

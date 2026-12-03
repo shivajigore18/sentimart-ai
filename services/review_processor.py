@@ -15,6 +15,7 @@ from services.base_adapter import (
     BasePlatformAdapter,
     RawReview,
     RetrievalStatus,
+    normalize_product_url,
     validate_url,
 )
 from services.flipkart import FlipkartAdapter
@@ -66,7 +67,8 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
 
 def get_adapter_for_url(url: str) -> tuple[BasePlatformAdapter | None, AdapterResult | None]:
     """Validate a URL and return its platform adapter or an error AdapterResult."""
-    is_valid, platform, message = validate_url(url)
+    normalized_url = normalize_product_url(url)
+    is_valid, platform, message = validate_url(normalized_url)
     if not is_valid:
         status = (
             RetrievalStatus.UNSUPPORTED_PLATFORM
@@ -76,7 +78,7 @@ def get_adapter_for_url(url: str) -> tuple[BasePlatformAdapter | None, AdapterRe
         return None, AdapterResult(
             status=status,
             platform=platform or "Unknown",
-            product_url=(url or "").strip(),
+            product_url=normalized_url,
             source_type="url_validation",
             source_detail="URL Validator",
             message=message,
@@ -87,7 +89,7 @@ def get_adapter_for_url(url: str) -> tuple[BasePlatformAdapter | None, AdapterRe
         return None, AdapterResult(
             status=RetrievalStatus.UNSUPPORTED_PLATFORM,
             platform=platform or "Unknown",
-            product_url=url.strip(),
+            product_url=normalized_url,
             source_type="url_validation",
             source_detail="URL Validator",
             message=f"No adapter registered for platform '{platform}'.",
@@ -97,10 +99,11 @@ def get_adapter_for_url(url: str) -> tuple[BasePlatformAdapter | None, AdapterRe
 
 def analyze_product_url(url: str) -> AdapterResult:
     """Validate URL, identify platform, and execute permitted review/metadata retrieval."""
-    adapter, error_result = get_adapter_for_url(url)
+    normalized_url = normalize_product_url(url)
+    adapter, error_result = get_adapter_for_url(normalized_url)
     if error_result is not None or adapter is None:
         return error_result  # type: ignore[return-value]
-    return adapter.fetch_public_metadata_and_reviews(url)
+    return adapter.fetch_public_metadata_and_reviews(normalized_url)
 
 
 def _resolve_column_mapping(columns: list[str]) -> dict[str, str]:

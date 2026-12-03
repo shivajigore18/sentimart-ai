@@ -16,6 +16,7 @@ class FlipkartAdapter(BasePlatformAdapter):
 
     platform_name = "Flipkart"
     _ITM_PATTERN = re.compile(r"/p/(itm[a-z0-9]+)", re.I)
+    _SHORT_CODE_PATTERN = re.compile(r"^/(?:s|dl)/([a-z0-9]+)$", re.I)
     _AFFILIATE_PRODUCT_URL = "https://affiliate-api.flipkart.net/affiliate/1.0/product.json"
     extra_anti_bot_markers = (
         "you are not authorized",
@@ -25,7 +26,7 @@ class FlipkartAdapter(BasePlatformAdapter):
     )
 
     def extract_product_id(self, url: str) -> str | None:
-        """Extract Flipkart `pid` query parameter or `itm...` listing identifier."""
+        """Extract Flipkart `pid`, `itm...` listing ID, or short-link share code."""
         parsed = urlparse((url or "").strip())
         query = parse_qs(parsed.query)
         if "pid" in query and query["pid"]:
@@ -34,6 +35,10 @@ class FlipkartAdapter(BasePlatformAdapter):
         match = self._ITM_PATTERN.search(parsed.path)
         if match:
             return match.group(1)
+
+        short_match = self._SHORT_CODE_PATTERN.match(parsed.path.rstrip("/"))
+        if short_match:
+            return short_match.group(1)
         return None
 
     def enrich_permitted_metadata(

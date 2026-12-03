@@ -178,6 +178,109 @@ def test_comparison_explorer_analyze_and_about_pages_render(tmp_path: Path) -> N
         assert not at_about.exception
 
 
+def test_amazon_and_flipkart_restricted_fallback_manual_paste_end_to_end(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{(tmp_path / 'fallback_e2e.db').as_posix()}"
+    factory = init_db(db_url)
+    analyzer = SentimentAnalyzer(allow_fallback=True)
+    with patch.object(
+        analyzer, "_load_transformer_weights", side_effect=OSError("offline test")
+    ):
+        analyzer.load()
+
+    amazon_captcha_res = AdapterResult(
+        status=RetrievalStatus.RESTRICTED_ACCESS,
+        platform="Amazon India",
+        product_id="B09XS7JWHH",
+        product_name="Sony WH-1000XM5 Headphones",
+        product_url="https://www.amazon.in/dp/B09XS7JWHH",
+        http_status=200,
+        message=(
+            "Identified product 'Sony WH-1000XM5 Headphones' on Amazon India, but "
+            "Amazon India presented a CAPTCHA or bot-verification gate so live reviews could not be retrieved."
+        ),
+    )
+
+    script = """
+import streamlit as st
+from pages import analyze
+from utils.import_ui import sync_prefill_from_result
+st.session_state["theme_mode"] = "Light"
+if "did_sync" not in st.session_state:
+    sync_prefill_from_result(st.session_state["last_adapter_result"])
+    st.session_state["did_sync"] = True
+analyze.render()
+"""
+    with (
+        patch("database.db._SESSION_FACTORY", factory),
+        patch("utils.import_ui.get_cached_analyzer", return_value=analyzer),
+    ):
+        at = AppTest.from_string(script, default_timeout=60)
+        at.session_state["last_adapter_result"] = amazon_captcha_res
+        at.run()
+        assert not at.exception
+        assert any("Product Metadata Identified" in w.value for w in at.warning)
+        assert at.text_input(key="url_fb_csv_prod_name").value == "Sony WH-1000XM5 Headphones"
+        assert at.selectbox(key="url_fb_csv_plat").value == "Amazon India"
+        assert at.text_input(key="url_fb_man_man_prod").value == "Sony WH-1000XM5 Headphones"
+        assert at.selectbox(key="url_fb_man_man_plat").value == "Amazon India"
+
+        # Simulate pasting reviews and submitting right inside the restricted fallback panel
+        at.text_area(key="url_fb_man_man_area").set_value(
+            "[5] Exceptional noise cancellation and super comfortable earcups!\n"
+            "---\n"
+            "[3] Build quality is okay, nothing extraordinary.\n"
+            "---\n"
+            "[1] Microphone stopped working after two weeks. Terrible."
+        )
+        at.button(key="url_fb_man_man_run").click().run()
+        assert not at.exception
+        active_id = at.session_state["active_analysis_id"]
+        assert active_id is not None
+
+    bundle = get_analysis_bundle(int(active_id), session_factory=factory)
+    assert bundle is not None
+    saved_summary, saved_df = bundle
+    assert saved_summary["product_name"] == "Sony WH-1000XM5 Headphones"
+    assert saved_summary["platform_name"] == "Amazon India"
+    assert saved_summary["source_type"] == "manual_paste"
+    assert saved_summary["total_reviews"] == 3
+    assert set(saved_df["sentiment_label"]).issubset({"Positive", "Negative", "Neutral"})
+
+
+def test_home_renders_restricted_fallback_panel_and_labels_demo_separately(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{(tmp_path / 'home_fallback.db').as_posix()}"
+    factory = init_db(db_url)
+    flipkart_gate = AdapterResult(
+        status=RetrievalStatus.RESTRICTED_ACCESS,
+        platform="Flipkart",
+        product_id="MOBHPHNV4FA6ZKGF",
+        product_name="Google Pixel 11 Obsidian 256 Gb",
+        product_url="https://dl.flipkart.com/s/Z3bW11uuuN",
+        http_status=200,
+        message=(
+            "Identified product 'Google Pixel 11 Obsidian 256 Gb' on Flipkart, but "
+            "Flipkart presented a CAPTCHA or bot-verification gate so live reviews could not be retrieved."
+        ),
+    )
+    script = """
+import streamlit as st
+from pages import home
+from utils.import_ui import sync_prefill_from_result
+st.session_state["theme_mode"] = "Light"
+sync_prefill_from_result(st.session_state["last_adapter_result"])
+home.render()
+"""
+    with patch("database.db._SESSION_FACTORY", factory):
+        at = AppTest.from_string(script, default_timeout=60)
+        at.session_state["last_adapter_result"] = flipkart_gate
+        at.run()
+    assert not at.exception
+    assert any("Google Pixel 11 Obsidian 256 Gb" in w.value for w in at.warning)
+    assert at.text_input(key="home_fb_csv_prod_name").value == "Google Pixel 11 Obsidian 256 Gb"
+    assert at.selectbox(key="home_fb_csv_plat").value == "Flipkart"
+    assert any("Demo / Sample Reviews" in info.value for info in at.info)
+
+
 def test_csv_and_manual_flipkart_pipeline_persists_to_sqlite(tmp_path: Path) -> None:
     db_url = f"sqlite:///{(tmp_path / 'flipkart_flow.db').as_posix()}"
     factory = init_db(db_url)

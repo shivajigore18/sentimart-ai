@@ -25,8 +25,14 @@ from services.review_processor import (
 def test_detect_platform_and_validate_url() -> None:
     assert detect_platform("https://www.amazon.in/dp/B09XS7JWHH") == "Amazon India"
     assert detect_platform("https://amzn.in/d/abc123") == "Amazon India"
+    assert detect_platform("https://amzn.to/3xyz99") == "Amazon India"
     assert detect_platform("https://www.flipkart.com/noise-watch/p/itm123?pid=SMWXYZ") == "Flipkart"
+    assert detect_platform("https://dl.flipkart.com/s/Z3bW11uuuN") == "Flipkart"
+    assert detect_platform("dl.flipkart.com/s/Z3bW11uuuN") == "Flipkart"
+    assert detect_platform("Take a look on Flipkart: https://dl.flipkart.com/s/Z3bW11uuuN") == "Flipkart"
+    assert detect_platform("https://fkrt.it/abc123") == "Flipkart"
     assert detect_platform("https://www.meesho.com/cotton-kurti/p/5xyz9") == "Meesho"
+    assert detect_platform("https://lt.meesho.com/abc12") == "Meesho"
     assert detect_platform("https://www.ebay.com/itm/123") is None
 
     ok, plat, _ = validate_url("https://www.amazon.in/dp/B09XS7JWHH")
@@ -48,7 +54,34 @@ def test_extract_product_ids() -> None:
     assert AmazonIndiaAdapter().extract_product_id("https://www.amazon.in/Some-Product/dp/B09XS7JWHH/ref=sr_1") == "B09XS7JWHH"
     assert FlipkartAdapter().extract_product_id("https://www.flipkart.com/watch/p/itm99ab?pid=SMW12345") == "SMW12345"
     assert FlipkartAdapter().extract_product_id("https://www.flipkart.com/watch/p/itm99ab") == "itm99ab"
+    assert FlipkartAdapter().extract_product_id("https://dl.flipkart.com/s/Z3bW11uuuN") == "Z3bW11uuuN"
     assert MeeshoAdapter().extract_product_id("https://www.meesho.com/kurti/p/4k8m2") == "4k8m2"
+
+
+def test_flipkart_short_link_redirect_and_captcha_handling() -> None:
+    resp_captcha = Mock(
+        status_code=200,
+        url="https://www.flipkart.com/boat-airdopes-141/p/itm123?pid=ACCG123",
+        text="<html>Please verify you are not a robot</html>",
+        headers={},
+    )
+    with patch("services.base_adapter.requests.get", return_value=resp_captcha):
+        result = analyze_product_url("https://dl.flipkart.com/s/Z3bW11uuuN")
+    assert result.status == RetrievalStatus.RESTRICTED_ACCESS
+    assert result.platform == "Flipkart"
+    assert result.product_id == "ACCG123"
+    assert result.product_name == "Boat Airdopes 141"
+
+    resp_direct_captcha = Mock(
+        status_code=200,
+        url="https://dl.flipkart.com/s/Z3bW11uuuN",
+        text="<html>captcha</html>",
+        headers={},
+    )
+    with patch("services.base_adapter.requests.get", return_value=resp_direct_captcha):
+        result2 = analyze_product_url("https://dl.flipkart.com/s/Z3bW11uuuN")
+    assert result2.product_id == "Z3bW11uuuN"
+    assert result2.product_name == "Flipkart Product (Z3bW11uuuN)"
 
 
 def test_url_adapter_handles_restricted_404_and_network_errors() -> None:
