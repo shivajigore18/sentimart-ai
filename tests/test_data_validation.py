@@ -1,0 +1,136 @@
+"""Tests for URL validation, platform adapters, CSV parsing, and manual input."""
+
+from __future__ import annotations
+
+import io
+from unittest.mock import Mock, patch
+
+import pytest
+import requests
+
+from services.amazon import AmazonIndiaAdapter
+from services.base_adapter import RetrievalStatus, detect_platform, validate_url
+from services.flipkart import FlipkartAdapter
+from services.meesho import MeeshoAdapter
+from services.review_processor import (
+    analyze_product_url,
+    get_csv_template_bytes,
+    list_sample_products,
+    load_sample_reviews,
+    parse_manual_reviews,
+    parse_uploaded_csv,
+)
+
+
+def test_detect_platform_and_validate_url() -> None:
+    assert detect_platform("https://www.amazon.in/dp/B09XS7JWHH") == "Amazon India"
+    assert detect_platform("https://amzn.in/d/abc123") == "Amazon India"
+    assert detect_platform("https://www.flipkart.com/noise-watch/p/itm123?pid=SMWXYZ") == "Flipkart"
+    assert detect_platform("https://www.meesho.com/cotton-kurti/p/5xyz9") == "Meesho"
+    assert detect_platform("https://www.ebay.com/itm/123") is None
+
+    ok, plat, _ = validate_url("https://www.amazon.in/dp/B09XS7JWHH")
+    assert ok is True
+    assert plat == "Amazon India"
+
+    ok, plat, msg = validate_url("not-a-url")
+    assert ok is False
+    assert plat is None
+    assert "Invalid URL" in msg
+
+    ok, plat, msg = validate_url("https://www.example.com/item/1")
+    assert ok is False
+    assert plat is None
+    assert "Unsupported website" in msg
+
+
+def test_extract_product_ids() -> None:
+    assert AmazonIndiaAdapter().extract_product_id("https://www.amazon.in/Some-Product/dp/B09XS7JWHH/ref=sr_1") == "B09XS7JWHH"
+    assert FlipkartAdapter().extract_product_id("https://www.flipkart.com/watch/p/itm99ab?pid=SMW12345") == "SMW12345"
+    assert FlipkartAdapter().extract_product_id("https://www.flipkart.com/watch/p/itm99ab") == "itm99ab"
+    assert MeeshoAdapter().extract_product_id("https://www.meesho.com/kurti/p/4k8m2") == "4k8m2"
+
+
+def test_url_adapter_handles_restricted_404_and_network_errors() -> None:
+    resp_403 = Mock(status_code=403, text="Forbidden")
+    with patch("services.base_adapter.requests.get", return_value=resp_403):
+        result = analyze_product_url("https://www.amazon.in/dp/B09XS7JWHH")
+    assert result.status == RetrievalStatus.RESTRICTED_ACCESS
+    assert result.http_status == 403
+
+    resp_captcha = Mock(status_code=200, text="<html>Enter the characters you see below</html>")
+    with patch("services.base_adapter.requests.get", return_value=resp_captcha):
+        result = analyze_product_url("https://www.amazon.in/dp/B09XS7JWHH")
+    assert result.status == RetrievalStatus.RESTRICTED_ACCESS
+
+    resp_404 = Mock(status_code=404, text="Not Found")
+    with patch("services.base_adapter.requests.get", return_value=resp_404):
+        result = analyze_product_url("https://www.flipkart.com/item/p/itm123")
+    assert result.status == RetrievalStatus.UNAVAILABLE
+
+    with patch("services.base_adapter.requests.get", side_effect=requests.Timeout("timed out")):
+        result = analyze_product_url("https://www.meesho.com/kurti/p/5xyz9")
+    assert result.status == RetrievalStatus.NETWORK_ERROR
+
+
+def test_url_adapter_extracts_public_json_ld_when_present() -> None:
+    html = """
+    <html>
+      <head>
+        <title>Test Headphones</title>
+        <script type="application/ld+json">
+        {
+          "@type": "Product",
+          "name": "Test Headphones",
+          "review": [
+            {"name": "Nice", "reviewBody": "Very clear sound", "reviewRating": {"ratingValue": "5"}, "datePublished": "2026-09-01"}
+          ]
+        }
+        </script>
+      </head>
+    </html>
+    """
+    resp_ok = Mock(status_code=200, text=html)
+    with patch("services.base_adapter.requests.get", return_value=resp_ok):
+        result = analyze_product_url("https://www.amazon.in/dp/B09XS7JWHH")
+    assert result.status == RetrievalStatus.SUCCESS
+    assert len(result.reviews) == 1
+    assert result.reviews[0].rating == 5.0
+
+
+def test_parse_uploaded_csv_and_missing_column_error() -> None:
+    csv_bytes = io.BytesIO(
+        b"title,comment,stars,date\n"
+        b"Good,Works great for study,5,2026-10-01\n"
+        b"Bad,Stopped working,,invalid-date\n"
+        b",,,\n"
+    )
+    reviews, meta = parse_uploaded_csv(csv_bytes, default_product_name="USB Mic")
+    assert meta["source_type"] == "csv_upload"
+    assert len(reviews) == 2
+    assert reviews[0].rating == 5.0
+    assert reviews[0].review_date == "2026-10-01"
+    assert reviews[1].rating is None
+    assert reviews[1].review_date is None
+
+    bad_csv = io.BytesIO(b"foo,bar\n1,2\n")
+    with pytest.raises(ValueError):
+        parse_uploaded_csv(bad_csv)
+
+
+def test_parse_manual_reviews() -> None:
+    text = "[5] Great sound and battery life!\n---\n2★ | Mic is weak during calls."
+    reviews = parse_manual_reviews(text, product_name="Buds Pro", platform_name="Flipkart")
+    assert len(reviews) == 2
+    assert reviews[0].rating == 5.0
+    assert reviews[1].rating == 2.0
+    assert reviews[0].product_name == "Buds Pro"
+
+
+def test_sample_dataset_and_template() -> None:
+    products = list_sample_products()
+    assert len(products) >= 3
+    reviews = load_sample_reviews("SoundCore Q20i Wireless Headphones")
+    assert len(reviews) == 10
+    template_bytes = get_csv_template_bytes()
+    assert b"review_description" in template_bytes

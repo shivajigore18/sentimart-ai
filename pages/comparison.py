@@ -1,0 +1,127 @@
+"""Product Comparison page for side-by-side sentiment and rating benchmarking."""
+
+from __future__ import annotations
+
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+from database.db import list_analysis_history
+from services.analysis import build_comparison_table, run_sentiment_pipeline
+from services.review_processor import list_sample_products, load_sample_reviews
+from utils.ui_helpers import SENTIMENT_COLORS, get_cached_analyzer, get_plotly_template
+
+
+def render() -> None:
+    """Render the multi-product Sentiment Comparison page."""
+    st.title("Product Comparison")
+    st.caption(
+        "Compare two or more analyzed products side by side across sentiment ratios, "
+        "customer ratings, overall sentiment score, review counts, and data sources."
+    )
+
+    history = list_analysis_history(limit=50)
+    valid_history = [h for h in history if int(h.get("total_reviews", 0)) > 0]
+
+    if len(valid_history) < 2:
+        st.info(
+            "You need at least **2 analyzed products** with review data in history to run a comparison. "
+            "Analyze products on **Analyze Product** or run a quick demo comparison below using the labeled sample datasets."
+        )
+        samples = list_sample_products()
+        if len(samples) >= 2 and st.button(
+            "Analyze Sample Products for Comparison", type="primary"
+        ):
+            analyzer = get_cached_analyzer()
+            with st.spinner("Analyzing sample Amazon India & Flipkart products..."):
+                for item in samples[:3]:
+                    raw = load_sample_reviews(item["product_name"])
+                    run_sentiment_pipeline(
+                        raw_reviews=raw,
+                        product_name=item["product_name"],
+                        platform_name=item["platform_name"],
+                        source_type="sample_dataset",
+                        source_detail="Built-in Labeled Sample Dataset",
+                        analyzer=analyzer,
+                        persist=True,
+                    )
+            st.rerun()
+        return
+
+    option_map = {
+        f"#{h['analysis_id']} · {h['product_name']} ({h['platform_name']} · {h['total_reviews']} reviews · {h['source_detail']})": h
+        for h in valid_history
+    }
+    labels = list(option_map.keys())
+
+    selected_labels = st.multiselect(
+        "Select 2 or more analyzed products to compare",
+        labels,
+        default=labels[: min(3, len(labels))],
+        key="compare_select",
+    )
+
+    if len(selected_labels) < 2:
+        st.warning("Select at least 2 products above to display comparison analytics.")
+        return
+
+    selected_summaries = [option_map[lbl] for lbl in selected_labels]
+    comp_df = build_comparison_table(selected_summaries)
+
+    # Highlight top product by Overall Sentiment Score
+    best_row = comp_df.sort_values("Sentiment Score (0-100)", ascending=False).iloc[0]
+    st.success(
+        f"Highest Sentiment Score: **{best_row['Product']}** ({best_row['Platform']}) — "
+        f"**{best_row['Sentiment Score (0-100)']:.1f} / 100** across **{best_row['Total Reviews']}** reviews "
+        f"(Source: {best_row['Data Source']})."
+    )
+
+    st.subheader("Side-by-Side Comparison Table")
+    st.dataframe(comp_df, use_container_width=True, hide_index=True)
+
+    template = get_plotly_template()
+    c1, c2 = st.columns(2)
+
+    with c1:
+        melted = comp_df.melt(
+            id_vars=["Product", "Platform"],
+            value_vars=["Positive %", "Neutral %", "Negative %"],
+            var_name="Sentiment",
+            value_name="Percentage",
+        )
+        melted["Sentiment"] = melted["Sentiment"].str.replace(" %", "", regex=False)
+        melted["Label"] = melted["Product"] + " (" + melted["Platform"] + ")"
+        fig_pct = px.bar(
+            melted,
+            x="Label",
+            y="Percentage",
+            color="Sentiment",
+            barmode="group",
+            color_discrete_map=SENTIMENT_COLORS,
+            title="Sentiment Breakdown Comparison (%)",
+            template=template,
+        )
+        fig_pct.update_layout(xaxis_title="")
+        st.plotly_chart(fig_pct, use_container_width=True)
+
+    with c2:
+        score_df = comp_df.copy()
+        score_df["Label"] = score_df["Product"] + " (" + score_df["Platform"] + ")"
+        fig_score = px.bar(
+            score_df,
+            x="Label",
+            y="Sentiment Score (0-100)",
+            color="Platform",
+            text="Sentiment Score (0-100)",
+            title="Overall Sentiment Score (0–100)",
+            template=template,
+        )
+        fig_score.update_layout(yaxis_range=[0, 100], xaxis_title="")
+        st.plotly_chart(fig_score, use_container_width=True)
+
+    st.download_button(
+        "Download Comparison Table (CSV)",
+        data=comp_df.to_csv(index=False).encode("utf-8-sig"),
+        file_name="product_sentiment_comparison.csv",
+        mime="text/csv",
+    )

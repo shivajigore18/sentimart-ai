@@ -1,0 +1,448 @@
+"""Base platform adapter, URL validation, and permitted metadata retrieval."""
+
+from __future__ import annotations
+
+import json
+import re
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any
+from urllib.parse import urlparse
+
+import requests
+from bs4 import BeautifulSoup
+
+from config.settings import settings
+
+
+class RetrievalStatus(str, Enum):
+    """Outcome states for platform URL validation and retrieval."""
+
+    SUCCESS = "success"
+    PUBLIC_METADATA_ONLY = "public_metadata_only"
+    RESTRICTED_ACCESS = "restricted_access"
+    UNAVAILABLE = "unavailable"
+    MISSING_REVIEWS = "missing_reviews"
+    INVALID_URL = "invalid_url"
+    UNSUPPORTED_PLATFORM = "unsupported_platform"
+    NETWORK_ERROR = "network_error"
+
+
+@dataclass
+class RawReview:
+    """Standardized raw review payload prior to NLP preprocessing."""
+
+    review_id: str | None = None
+    review_title: str = ""
+    review_description: str = ""
+    rating: float | None = None
+    review_date: str | None = None
+    product_name: str = ""
+    platform_name: str = ""
+
+
+@dataclass
+class AdapterResult:
+    """Structured response returned by every platform adapter."""
+
+    status: RetrievalStatus
+    platform: str
+    product_id: str | None = None
+    product_name: str = ""
+    product_url: str = ""
+    source_type: str = ""
+    source_detail: str = ""
+    reviews: list[RawReview] = field(default_factory=list)
+    message: str = ""
+    http_status: int | None = None
+
+
+ANTI_BOT_MARKERS = (
+    "captcha",
+    "enter the characters you see below",
+    "sorry, we just need to make sure you're not a robot",
+    "robot check",
+    "cf-browser-verification",
+    "challenge-platform",
+    "attention required! | cloudflare",
+    "access denied",
+    "are you a human",
+    "verify you are human",
+    "recaptcha",
+)
+
+
+def is_valid_http_url(url: str) -> bool:
+    """Return True if the string is a well-formed HTTP or HTTPS URL."""
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urlparse(url.strip())
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc) and "." in parsed.netloc
+
+
+def detect_platform(url: str) -> str | None:
+    """Identify supported Indian e-commerce platform from URL hostname."""
+    if not is_valid_http_url(url):
+        return None
+    host = urlparse(url.strip()).netloc.lower().split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+
+    if host in {"amazon.in", "amzn.in", "amzn.to"} or host.endswith(".amazon.in"):
+        return "Amazon India"
+    if host in {"flipkart.com", "dl.flipkart.com"} or host.endswith(".flipkart.com"):
+        return "Flipkart"
+    if host in {"meesho.com"} or host.endswith(".meesho.com"):
+        return "Meesho"
+    return None
+
+
+def validate_url(url: str) -> tuple[bool, str | None, str]:
+    """Validate URL format and check whether it belongs to a supported platform."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return False, None, "Please enter a product URL."
+    if not is_valid_http_url(cleaned):
+        return (
+            False,
+            None,
+            "Invalid URL format. Include https:// and a valid domain name.",
+        )
+    platform = detect_platform(cleaned)
+    if platform is None:
+        return (
+            False,
+            None,
+            "Unsupported website. Supported platforms are Amazon India, Flipkart, and Meesho.",
+        )
+    return True, platform, f"Detected platform: {platform}"
+
+
+class BasePlatformAdapter(ABC):
+    """Abstract adapter for platform-specific URL parsing and permitted data retrieval."""
+
+    platform_name: str = ""
+
+    @abstractmethod
+    def extract_product_id(self, url: str) -> str | None:
+        """Extract platform product identifier (e.g., ASIN, PID, or slug ID)."""
+
+    def has_authorized_api_configured(self) -> bool:
+        """Return True if an authorized API/feed is configured in environment settings."""
+        return bool(settings.authorized_review_feed_url)
+
+    def fetch_from_authorized_feed(
+        self, product_url: str, product_id: str | None
+    ) -> AdapterResult | None:
+        """Query a user-configured authorized JSON review endpoint if available."""
+        feed_url = settings.authorized_review_feed_url.strip()
+        if not feed_url:
+            return None
+
+        headers = {"Accept": "application/json"}
+        if settings.authorized_review_feed_token:
+            headers["Authorization"] = f"Bearer {settings.authorized_review_feed_token}"
+
+        try:
+            resp = requests.get(
+                feed_url,
+                params={
+                    "platform": self.platform_name,
+                    "product_id": product_id or "",
+                    "product_url": product_url,
+                },
+                headers=headers,
+                timeout=settings.http_timeout_seconds,
+            )
+        except requests.RequestException as exc:
+            return AdapterResult(
+                status=RetrievalStatus.NETWORK_ERROR,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=product_url,
+                source_type="authorized_api",
+                source_detail="Configured Authorized Review Feed",
+                message=f"Authorized feed request failed: {exc}",
+            )
+
+        if resp.status_code != 200:
+            return AdapterResult(
+                status=RetrievalStatus.RESTRICTED_ACCESS
+                if resp.status_code in {401, 403, 429}
+                else RetrievalStatus.UNAVAILABLE,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=product_url,
+                source_type="authorized_api",
+                source_detail="Configured Authorized Review Feed",
+                http_status=resp.status_code,
+                message=f"Authorized feed returned HTTP {resp.status_code}.",
+            )
+
+        try:
+            payload = resp.json()
+        except ValueError:
+            return AdapterResult(
+                status=RetrievalStatus.UNAVAILABLE,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=product_url,
+                source_type="authorized_api",
+                source_detail="Configured Authorized Review Feed",
+                message="Authorized feed did not return valid JSON.",
+            )
+
+        product_name = str(payload.get("product_name") or f"{self.platform_name} Product")
+        raw_items = payload.get("reviews") or []
+        reviews = self._normalize_feed_reviews(raw_items, product_name)
+        if not reviews:
+            return AdapterResult(
+                status=RetrievalStatus.MISSING_REVIEWS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_name=product_name,
+                product_url=product_url,
+                source_type="authorized_api",
+                source_detail="Configured Authorized Review Feed",
+                message="Authorized feed responded but returned zero reviews for this product.",
+            )
+
+        return AdapterResult(
+            status=RetrievalStatus.SUCCESS,
+            platform=self.platform_name,
+            product_id=product_id,
+            product_name=product_name,
+            product_url=product_url,
+            source_type="authorized_api",
+            source_detail="Configured Authorized Review Feed",
+            reviews=reviews,
+            http_status=200,
+            message=f"Retrieved {len(reviews)} reviews from authorized feed.",
+        )
+
+    def _normalize_feed_reviews(
+        self, raw_items: list[dict[str, Any]], product_name: str
+    ) -> list[RawReview]:
+        """Convert JSON feed entries into RawReview objects."""
+        reviews: list[RawReview] = []
+        for idx, item in enumerate(raw_items, start=1):
+            desc = str(item.get("review_description") or item.get("text") or "").strip()
+            title = str(item.get("review_title") or item.get("title") or "").strip()
+            if not desc and not title:
+                continue
+            rating_val = item.get("rating")
+            try:
+                rating = float(rating_val) if rating_val not in (None, "") else None
+            except (TypeError, ValueError):
+                rating = None
+            reviews.append(
+                RawReview(
+                    review_id=str(item.get("review_id") or f"API-{idx}"),
+                    review_title=title,
+                    review_description=desc,
+                    rating=rating,
+                    review_date=str(item.get("review_date") or item.get("date") or "") or None,
+                    product_name=str(item.get("product_name") or product_name),
+                    platform_name=self.platform_name,
+                )
+            )
+        return reviews
+
+    def fetch_public_metadata_and_reviews(self, url: str) -> AdapterResult:
+        """
+        Perform a polite, single HTTP check for publicly exposed product metadata
+        and structured JSON-LD reviews without bypassing CAPTCHAs or bot protections.
+        """
+        cleaned_url = url.strip()
+        product_id = self.extract_product_id(cleaned_url)
+
+        # 1. Use authorized feed first if configured
+        feed_result = self.fetch_from_authorized_feed(cleaned_url, product_id)
+        if feed_result is not None:
+            return feed_result
+
+        # 2. Polite HTTP GET without anti-bot evasion
+        headers = {
+            "User-Agent": "SentimartAcademicProject/1.0 (+https://streamlit.io)",
+            "Accept": "text/html,application/xhtml+xml",
+            "Accept-Language": "en-IN,en;q=0.9",
+        }
+        try:
+            response = requests.get(
+                cleaned_url,
+                headers=headers,
+                timeout=settings.http_timeout_seconds,
+                allow_redirects=True,
+            )
+        except requests.Timeout:
+            return AdapterResult(
+                status=RetrievalStatus.NETWORK_ERROR,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                message="Request timed out while contacting the platform. Please upload a CSV or paste reviews manually.",
+            )
+        except requests.RequestException as exc:
+            return AdapterResult(
+                status=RetrievalStatus.NETWORK_ERROR,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                message=f"Network error contacting {self.platform_name}: {exc}",
+            )
+
+        if response.status_code == 404:
+            return AdapterResult(
+                status=RetrievalStatus.UNAVAILABLE,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=404,
+                message="Product page returned HTTP 404 (Not Found / Unavailable).",
+            )
+
+        if response.status_code in {401, 403, 429, 503}:
+            return AdapterResult(
+                status=RetrievalStatus.RESTRICTED_ACCESS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=response.status_code,
+                message=(
+                    f"{self.platform_name} restricted automated access (HTTP {response.status_code}). "
+                    "Anti-bot protections are never bypassed. Use CSV Upload, Manual Paste, or Sample Data below."
+                ),
+            )
+
+        html_text = response.text or ""
+        lower_html = html_text.lower()
+        if any(marker in lower_html for marker in ANTI_BOT_MARKERS):
+            return AdapterResult(
+                status=RetrievalStatus.RESTRICTED_ACCESS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=response.status_code,
+                message=(
+                    f"{self.platform_name} presented a CAPTCHA or bot-verification gate. "
+                    "Use CSV Upload or Manual Review Paste to analyze reviews ethically."
+                ),
+            )
+
+        soup = BeautifulSoup(html_text, "html.parser")
+        product_name, jsonld_reviews = self._parse_public_schema(soup)
+        if not product_name:
+            product_name = self._infer_name_from_url(cleaned_url, product_id)
+
+        if jsonld_reviews:
+            return AdapterResult(
+                status=RetrievalStatus.SUCCESS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_name=product_name,
+                product_url=cleaned_url,
+                source_type="public_json_ld",
+                source_detail=f"{self.platform_name} Public Structured Metadata",
+                reviews=jsonld_reviews,
+                http_status=response.status_code,
+                message=f"Retrieved {len(jsonld_reviews)} publicly embedded structured reviews.",
+            )
+
+        return AdapterResult(
+            status=RetrievalStatus.PUBLIC_METADATA_ONLY,
+            platform=self.platform_name,
+            product_id=product_id,
+            product_name=product_name,
+            product_url=cleaned_url,
+            source_type="public_metadata_only",
+            source_detail=f"{self.platform_name} Public Metadata Only",
+            http_status=response.status_code,
+            message=(
+                f"Detected product '{product_name}' on {self.platform_name}, "
+                "but full customer reviews are not exposed via an unrestricted public API. "
+                "Please upload a CSV or paste reviews to run sentiment analysis."
+            ),
+        )
+
+    def _parse_public_schema(
+        self, soup: BeautifulSoup
+    ) -> tuple[str, list[RawReview]]:
+        """Extract product title and any publicly embedded JSON-LD reviews."""
+        product_name = ""
+        og_title = soup.find("meta", attrs={"property": "og:title"})
+        if og_title and og_title.get("content"):
+            product_name = str(og_title["content"]).strip()
+        elif soup.title and soup.title.string:
+            product_name = soup.title.string.strip()
+
+        extracted_reviews: list[RawReview] = []
+        for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
+            raw_json = script.string or script.get_text()
+            if not raw_json:
+                continue
+            try:
+                data = json.loads(raw_json)
+            except ValueError:
+                continue
+
+            nodes = data if isinstance(data, list) else [data]
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                if node.get("@type") == "Product":
+                    if node.get("name"):
+                        product_name = str(node["name"]).strip()
+                    rev_block = node.get("review") or []
+                    if isinstance(rev_block, dict):
+                        rev_block = [rev_block]
+                    for idx, rev in enumerate(rev_block, start=1):
+                        if not isinstance(rev, dict):
+                            continue
+                        body = str(rev.get("reviewBody") or "").strip()
+                        headline = str(rev.get("name") or "").strip()
+                        if not body and not headline:
+                            continue
+                        rating_val = None
+                        rev_rating = rev.get("reviewRating")
+                        if isinstance(rev_rating, dict):
+                            try:
+                                rating_val = float(rev_rating.get("ratingValue"))
+                            except (TypeError, ValueError):
+                                rating_val = None
+                        extracted_reviews.append(
+                            RawReview(
+                                review_id=f"LD-{idx}",
+                                review_title=headline,
+                                review_description=body,
+                                rating=rating_val,
+                                review_date=str(rev.get("datePublished") or "") or None,
+                                product_name=product_name,
+                                platform_name=self.platform_name,
+                            )
+                        )
+        return product_name, extracted_reviews
+
+    def _infer_name_from_url(self, url: str, product_id: str | None) -> str:
+        """Build a readable fallback product name from the URL path."""
+        path_parts = [p for p in urlparse(url).path.split("/") if p]
+        for part in path_parts:
+            if part not in {"dp", "gp", "product", "p", "product-reviews"} and not re.fullmatch(
+                r"[A-Z0-9]{10}", part
+            ):
+                readable = re.sub(r"[-_]+", " ", part).strip()
+                if len(readable) >= 4:
+                    return readable[:80].title()
+        if product_id:
+            return f"{self.platform_name} Product ({product_id})"
+        return f"{self.platform_name} Product"
