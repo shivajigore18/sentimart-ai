@@ -33,7 +33,10 @@ class Settings:
         "SENTIMENT_MODEL_NAME",
         "lxyuan/distilbert-base-multilingual-cased-sentiments-student",
     )
-    http_timeout_seconds: int = int(os.getenv("HTTP_TIMEOUT_SECONDS", "10"))
+    http_timeout_seconds: int = max(2, min(30, int(os.getenv("HTTP_TIMEOUT_SECONDS", "10"))))
+    http_max_transient_retries: int = max(
+        0, min(2, int(os.getenv("HTTP_MAX_TRANSIENT_RETRIES", "1")))
+    )
     max_reviews_per_run: int = int(os.getenv("MAX_REVIEWS_PER_RUN", "500"))
 
     # Optional authorized external feed / API credentials

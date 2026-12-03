@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+from typing import Any
+
+import matplotlib
+import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
@@ -10,6 +15,7 @@ from wordcloud import WordCloud
 
 from database.db import delete_analysis, get_analysis_bundle, list_analysis_history
 from services.analysis import extract_sentiment_keywords, filter_reviews_df
+from services.base_adapter import RetrievalStatus
 from utils.ui_helpers import (
     SENTIMENT_COLORS,
     get_plotly_template,
@@ -20,41 +26,109 @@ from utils.ui_helpers import (
     render_source_banner,
 )
 
+logger = logging.getLogger(__name__)
 
-def _render_wordcloud(df: pd.DataFrame, is_dark: bool) -> None:
-    """Generate and display a WordCloud image from extracted meaningful keywords."""
+SAFE_WORDCLOUD_COLORMAPS: dict[str, str] = {
+    "dark": "viridis",
+    "light": "plasma",
+}
+FALLBACK_COLORMAP = "viridis"
+
+
+def _resolve_safe_colormap(is_dark: bool) -> str:
+    """Return a Matplotlib-verified colormap name for Light or Dark theme."""
+    preferred = SAFE_WORDCLOUD_COLORMAPS["dark" if is_dark else "light"]
+    try:
+        if preferred in matplotlib.colormaps:
+            return preferred
+        if "inferno" in matplotlib.colormaps:
+            return "inferno"
+    except Exception:
+        pass
+    return FALLBACK_COLORMAP
+
+
+def generate_wordcloud_array(
+    df: pd.DataFrame, is_dark: bool = False
+) -> tuple[np.ndarray | None, str | None]:
+    """
+    Generate a WordCloud RGB numpy array safely.
+
+    Returns (image_array, info_or_error_message). Never raises on empty input,
+    insufficient frequencies, or Matplotlib/WordCloud rendering errors.
+    """
+    if df is None or df.empty:
+        return None, "No reviews available to generate a word cloud."
+
     all_words: list[str] = []
     if "keywords" in df.columns:
         for kw_list in df["keywords"]:
             if isinstance(kw_list, list):
-                all_words.extend(kw_list)
-    if not all_words:
-        all_words = " ".join(df["cleaned_text"].dropna().tolist()).split()
+                all_words.extend(str(w).strip() for w in kw_list if str(w).strip())
 
-    if not all_words:
-        st.info("Not enough text tokens to build a word cloud.")
-        return
+    if not all_words and "cleaned_text" in df.columns:
+        raw_texts = df["cleaned_text"].dropna().astype(str).tolist()
+        all_words = [tok.strip() for txt in raw_texts for tok in txt.split() if tok.strip()]
 
-    text_blob = " ".join(w.replace("_", " ") for w in all_words)
-    wc = WordCloud(
-        width=900,
-        height=420,
-        background_color="#162033" if is_dark else "#FFFFFF",
-        colormap="viridis" if is_dark else "indigo",
-        max_words=90,
-        collocations=False,
-    ).generate(text_blob)
-    st.image(wc.to_array(), use_container_width=True)
+    if not all_words and "review_description" in df.columns:
+        raw_texts = df["review_description"].dropna().astype(str).tolist()
+        all_words = [tok.strip() for txt in raw_texts for tok in txt.split() if tok.strip()]
+
+    cleaned_words = [w.replace("_", " ").strip() for w in all_words if len(w.strip()) > 1]
+    if not cleaned_words:
+        return None, "Not enough meaningful words to generate a word cloud."
+
+    text_blob = " ".join(cleaned_words)
+    colormap = _resolve_safe_colormap(is_dark)
+    background = "#162033" if is_dark else "#FFFFFF"
+
+    try:
+        wc = WordCloud(
+            width=900,
+            height=420,
+            background_color=background,
+            colormap=colormap,
+            max_words=90,
+            collocations=False,
+        ).generate(text_blob)
+        return wc.to_array(), None
+    except ValueError as exc:
+        logger.warning("WordCloud generation skipped (%s): %s", colormap, exc)
+        return None, "Not enough word variety to render a word cloud for this selection."
+    except Exception as exc:
+        logger.exception("Unexpected WordCloud failure: %s", exc)
+        return None, "Word cloud visualization is temporarily unavailable."
+
+
+def _render_wordcloud(df: pd.DataFrame, is_dark: bool) -> None:
+    """Display the WordCloud image or a clean fallback message."""
+    img_array, msg = generate_wordcloud_array(df, is_dark=is_dark)
+    if img_array is not None:
+        st.image(img_array, use_container_width=True)
+    else:
+        st.info(msg or "Not enough text tokens to build a word cloud.")
 
 
 def render() -> None:
     """Render the Sentiment Analytics Dashboard."""
     st.title("Sentiment Analytics Dashboard")
 
+    last_res = st.session_state.get("last_adapter_result")
+    if (
+        last_res is not None
+        and getattr(last_res, "status", None) is not None
+        and last_res.status != RetrievalStatus.SUCCESS
+    ):
+        st.warning(
+            f"**{last_res.platform} URL Status ({last_res.status.value.replace('_', ' ').title()})**: "
+            f"{last_res.message}"
+        )
+
     history = list_analysis_history(limit=50)
     if not history:
         st.info(
-            "No product analyses exist yet. Go to **Analyze Product** to analyze a URL, CSV, pasted reviews, or a sample dataset."
+            "No product reviews have been analyzed yet. Go to **Analyze Product** to upload a CSV, "
+            "paste reviews manually, or explore a labeled sample dataset."
         )
         if st.button("Go to Analyze Product", type="primary"):
             navigate_to("analyze")

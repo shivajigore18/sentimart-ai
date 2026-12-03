@@ -1,12 +1,19 @@
-"""Smoke tests verifying all Streamlit pages and end-to-end sample flow."""
+"""Smoke tests verifying all Streamlit pages, dashboard rendering, and restricted access UI."""
 
 from __future__ import annotations
 
+import io
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
+from database.db import get_analysis_bundle, init_db
+from models.sentiment_model import SentimentAnalyzer
 from pages import about, analyze, comparison, dashboard, home, review_explorer
+from services.analysis import run_sentiment_pipeline
+from services.base_adapter import AdapterResult, RetrievalStatus
+from services.review_processor import parse_manual_reviews, parse_uploaded_csv
 
 APP_PATH = Path(__file__).resolve().parent.parent / "app.py"
 
@@ -19,3 +26,126 @@ def test_page_modules_import_cleanly() -> None:
 def test_app_boots_without_exceptions() -> None:
     at = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
     assert not at.exception
+
+
+def test_dashboard_renders_cleanly_when_platform_access_restricted(tmp_path: Path) -> None:
+    empty_db_url = f"sqlite:///{(tmp_path / 'empty_ui.db').as_posix()}"
+    empty_factory = init_db(empty_db_url)
+    restricted = AdapterResult(
+        status=RetrievalStatus.RESTRICTED_ACCESS,
+        platform="Flipkart",
+        product_id="SMW123",
+        product_name="Noise Colorfit",
+        product_url="https://www.flipkart.com/noise-colorfit/p/itm1?pid=SMW123",
+        http_status=429,
+        retry_after_seconds=30,
+        message="Flipkart rate-limited automated requests (HTTP 429).",
+    )
+    script = """
+import streamlit as st
+from pages import dashboard
+st.session_state["theme_mode"] = "Light"
+dashboard.render()
+"""
+    with patch("database.db._SESSION_FACTORY", empty_factory):
+        at = AppTest.from_string(script, default_timeout=60)
+        at.session_state["last_adapter_result"] = restricted
+        at.run()
+    assert not at.exception
+    assert any("429" in w.value for w in at.warning)
+
+
+def test_dashboard_renders_wordcloud_and_metrics_with_saved_reviews(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{(tmp_path / 'populated_ui.db').as_posix()}"
+    factory = init_db(db_url)
+    analyzer = SentimentAnalyzer(allow_fallback=True)
+    with patch.object(
+        analyzer, "_load_transformer_weights", side_effect=OSError("offline test")
+    ):
+        analyzer.load()
+
+    csv_payload = io.BytesIO(
+        b"review_title,review_text,rating,review_date\n"
+        b"Superb watch,Bright AMOLED display and long battery backup!,5,2026-10-01\n"
+        b"Weak bluetooth,Bluetooth disconnects frequently and speaker is poor.,2,2026-10-05\n"
+    )
+    reviews, _ = parse_uploaded_csv(
+        csv_payload, default_product_name="Noise Watch", default_platform="Flipkart"
+    )
+    out = run_sentiment_pipeline(
+        raw_reviews=reviews,
+        product_name="Noise Watch",
+        platform_name="Flipkart",
+        source_type="csv_upload",
+        source_detail="CSV Upload (flipkart.csv)",
+        analyzer=analyzer,
+        persist=True,
+        session_factory=factory,
+    )
+
+    script = """
+import streamlit as st
+from pages import dashboard
+st.session_state["theme_mode"] = "Light"
+dashboard.render()
+"""
+    with patch("database.db._SESSION_FACTORY", factory):
+        at = AppTest.from_string(script, default_timeout=60)
+        at.session_state["active_analysis_id"] = out.analysis_id
+        at.run()
+    assert not at.exception
+
+
+def test_csv_and_manual_flipkart_pipeline_persists_to_sqlite(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{(tmp_path / 'flipkart_flow.db').as_posix()}"
+    factory = init_db(db_url)
+
+    analyzer = SentimentAnalyzer(allow_fallback=True)
+    with patch.object(
+        analyzer, "_load_transformer_weights", side_effect=OSError("offline test")
+    ):
+        analyzer.load()
+
+    csv_payload = io.BytesIO(
+        b"review_title,review_text,rating,review_date\n"
+        b"Awesome display,Bright AMOLED screen and smooth UI!,5,2026-10-01\n"
+        b"Poor strap,Strap irritated my skin and battery died fast.,1,2026-10-03\n"
+    )
+    csv_reviews, _ = parse_uploaded_csv(
+        csv_payload, default_product_name="Flipkart SmartWatch", default_platform="Flipkart"
+    )
+    csv_out = run_sentiment_pipeline(
+        raw_reviews=csv_reviews,
+        product_name="Flipkart SmartWatch",
+        platform_name="Flipkart",
+        source_type="csv_upload",
+        source_detail="CSV Upload (flipkart.csv)",
+        analyzer=analyzer,
+        persist=True,
+        session_factory=factory,
+    )
+    assert csv_out.analysis_id is not None
+    assert csv_out.summary["platform_name"] == "Flipkart"
+    assert csv_out.summary["total_reviews"] == 2
+
+    manual_reviews = parse_manual_reviews(
+        "[5] Great value for money!\n---\n[2] Speaker volume is low.",
+        product_name="Flipkart SmartWatch",
+        platform_name="Flipkart",
+    )
+    man_out = run_sentiment_pipeline(
+        raw_reviews=manual_reviews,
+        product_name="Flipkart SmartWatch",
+        platform_name="Flipkart",
+        source_type="manual_paste",
+        source_detail="Manual Multi-Review Paste",
+        analyzer=analyzer,
+        persist=True,
+        session_factory=factory,
+    )
+    assert man_out.analysis_id is not None
+    bundle = get_analysis_bundle(man_out.analysis_id, session_factory=factory)
+    assert bundle is not None
+    loaded_summary, loaded_df = bundle
+    assert loaded_summary["platform_name"] == "Flipkart"
+    assert len(loaded_df) == 2

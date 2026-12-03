@@ -82,8 +82,10 @@ def render() -> None:
                 st.error(result.message)
             else:
                 st.warning(
-                    f"{result.message} Open the **Analyze Product** page to upload a CSV or paste reviews for this product."
+                    f"{result.message} Use **Analyze Product** to upload a CSV or paste reviews for this product."
                 )
+                if st.button("Open Analyze Product (Upload CSV / Paste Reviews)", key="home_go_analyze"):
+                    navigate_to("analyze")
 
     st.divider()
     st.subheader("Explore Sample Product Datasets")

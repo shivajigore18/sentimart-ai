@@ -28,10 +28,19 @@ ADAPTER_REGISTRY: dict[str, type[BasePlatformAdapter]] = {
 
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "review_id": ("review_id", "id", "reviewid", "rev_id"),
-    "review_title": ("review_title", "title", "headline", "summary", "subject"),
+    "review_title": (
+        "review_title",
+        "title",
+        "headline",
+        "summary",
+        "subject",
+        "review_heading",
+        "heading",
+    ),
     "review_description": (
         "review_description",
         "review_text",
+        "review_body",
         "review",
         "description",
         "text",
@@ -41,8 +50,15 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
         "content",
         "feedback",
     ),
-    "rating": ("rating", "stars", "star_rating", "score", "rate"),
-    "review_date": ("review_date", "date", "created_at", "timestamp", "reviewed_on"),
+    "rating": ("rating", "stars", "star_rating", "score", "rate", "overall_rating"),
+    "review_date": (
+        "review_date",
+        "date",
+        "created_at",
+        "timestamp",
+        "reviewed_on",
+        "review_time",
+    ),
     "product_name": ("product_name", "product", "item_name", "item"),
     "platform_name": ("platform_name", "platform", "source", "marketplace", "site"),
 }
@@ -128,6 +144,36 @@ def _parse_date(value: object) -> str | None:
     return parsed.strftime("%Y-%m-%d")
 
 
+def _read_csv_flexible(file_obj: BinaryIO | io.BytesIO | str) -> pd.DataFrame:
+    """Read CSV bytes/file safely across common UTF-8 and Windows encodings."""
+    if isinstance(file_obj, str):
+        try:
+            return pd.read_csv(file_obj)
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError("The uploaded CSV file is empty.") from exc
+        except pd.errors.ParserError as exc:
+            raise ValueError(f"Malformed CSV formatting: {exc}") from exc
+
+    if hasattr(file_obj, "seek"):
+        file_obj.seek(0)
+    raw_bytes = file_obj.read()
+    if not raw_bytes:
+        raise ValueError("The uploaded CSV file is empty.")
+
+    last_exc: Exception | None = None
+    for encoding in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            return pd.read_csv(io.BytesIO(raw_bytes), encoding=encoding)
+        except UnicodeDecodeError as exc:
+            last_exc = exc
+            continue
+        except pd.errors.EmptyDataError as exc:
+            raise ValueError("The uploaded CSV file contains no data.") from exc
+        except pd.errors.ParserError as exc:
+            raise ValueError(f"Malformed CSV formatting: {exc}") from exc
+    raise ValueError(f"Could not decode CSV file encoding: {last_exc}")
+
+
 def parse_uploaded_csv(
     file_obj: BinaryIO | io.BytesIO | str,
     default_product_name: str = "Uploaded Product",
@@ -138,7 +184,7 @@ def parse_uploaded_csv(
 
     Returns (reviews, metadata) where metadata includes detected columns and warnings.
     """
-    df = pd.read_csv(file_obj)
+    df = _read_csv_flexible(file_obj)
     if df.empty:
         raise ValueError("The uploaded CSV file contains no rows.")
 
@@ -316,26 +362,20 @@ def load_sample_reviews(product_name: str | None = None) -> list[RawReview]:
 
 
 def get_csv_template_bytes() -> bytes:
-    """Return a clean downloadable CSV template for user uploads."""
+    """Return a clean downloadable CSV template with standard review columns."""
     template = pd.DataFrame(
         [
             {
-                "review_id": "REV-001",
                 "review_title": "Great battery life",
-                "review_description": "Sound quality is clear and comfortable for daily use.",
+                "review_text": "Sound quality is clear and comfortable for daily use.",
                 "rating": 5,
                 "review_date": "2026-10-01",
-                "product_name": "Example Wireless Headphones",
-                "platform_name": "Amazon India",
             },
             {
-                "review_id": "REV-002",
                 "review_title": "Average mic",
-                "review_description": "Music is good but microphone is average during calls.",
+                "review_text": "Music is good but microphone is average during calls.",
                 "rating": 3,
                 "review_date": "2026-10-05",
-                "product_name": "Example Wireless Headphones",
-                "platform_name": "Amazon India",
             },
         ]
     )

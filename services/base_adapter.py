@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from enum import Enum
 from typing import Any
 from urllib.parse import urlparse
@@ -14,6 +17,8 @@ import requests
 from bs4 import BeautifulSoup
 
 from config.settings import settings
+
+TRANSIENT_HTTP_STATUSES = {500, 502, 504}
 
 
 class RetrievalStatus(str, Enum):
@@ -56,6 +61,7 @@ class AdapterResult:
     reviews: list[RawReview] = field(default_factory=list)
     message: str = ""
     http_status: int | None = None
+    retry_after_seconds: int | None = None
 
 
 ANTI_BOT_MARKERS = (
@@ -71,6 +77,25 @@ ANTI_BOT_MARKERS = (
     "verify you are human",
     "recaptcha",
 )
+
+
+def parse_retry_after(header_value: str | None) -> int | None:
+    """Parse HTTP Retry-After header (seconds or HTTP-date) into non-negative seconds."""
+    if not header_value:
+        return None
+    cleaned = str(header_value).strip()
+    if not cleaned:
+        return None
+    if cleaned.isdigit():
+        return max(0, int(cleaned))
+    try:
+        dt = parsedate_to_datetime(cleaned)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(0, int(round(delta)))
+    except (TypeError, ValueError):
+        return None
 
 
 def is_valid_http_url(url: str) -> bool:
@@ -91,7 +116,9 @@ def detect_platform(url: str) -> str | None:
 
     if host in {"amazon.in", "amzn.in", "amzn.to"} or host.endswith(".amazon.in"):
         return "Amazon India"
-    if host in {"flipkart.com", "dl.flipkart.com"} or host.endswith(".flipkart.com"):
+    if host in {"flipkart.com", "dl.flipkart.com", "m.flipkart.com"} or host.endswith(
+        ".flipkart.com"
+    ):
         return "Flipkart"
     if host in {"meesho.com"} or host.endswith(".meesho.com"):
         return "Meesho"
@@ -123,6 +150,7 @@ class BasePlatformAdapter(ABC):
     """Abstract adapter for platform-specific URL parsing and permitted data retrieval."""
 
     platform_name: str = ""
+    extra_anti_bot_markers: tuple[str, ...] = ()
 
     @abstractmethod
     def extract_product_id(self, url: str) -> str | None:
@@ -131,6 +159,40 @@ class BasePlatformAdapter(ABC):
     def has_authorized_api_configured(self) -> bool:
         """Return True if an authorized API/feed is configured in environment settings."""
         return bool(settings.authorized_review_feed_url)
+
+    def _http_get_with_transient_retry(
+        self,
+        url: str,
+        headers: dict[str, str],
+        params: dict[str, str] | None = None,
+    ) -> requests.Response:
+        """
+        Execute a polite HTTP GET with bounded timeout.
+
+        Retries only on transient 500/502/504 errors up to `http_max_transient_retries`.
+        Never retries HTTP 429, 401, 403, 404, or 503 rate-limit/anti-bot responses.
+        """
+        max_retries = settings.http_max_transient_retries
+        attempt = 0
+        while True:
+            response = requests.get(
+                url,
+                params=params,
+                headers=headers,
+                timeout=settings.http_timeout_seconds,
+                allow_redirects=True,
+            )
+            if response.status_code in TRANSIENT_HTTP_STATUSES and attempt < max_retries:
+                attempt += 1
+                time.sleep(0.5)
+                continue
+            return response
+
+    def enrich_permitted_metadata(
+        self, product_url: str, product_id: str | None
+    ) -> str | None:
+        """Optional hook for platform-specific official metadata APIs (never reviews)."""
+        return None
 
     def fetch_from_authorized_feed(
         self, product_url: str, product_id: str | None
@@ -145,15 +207,24 @@ class BasePlatformAdapter(ABC):
             headers["Authorization"] = f"Bearer {settings.authorized_review_feed_token}"
 
         try:
-            resp = requests.get(
+            resp = self._http_get_with_transient_retry(
                 feed_url,
+                headers=headers,
                 params={
                     "platform": self.platform_name,
                     "product_id": product_id or "",
                     "product_url": product_url,
                 },
-                headers=headers,
-                timeout=settings.http_timeout_seconds,
+            )
+        except requests.Timeout:
+            return AdapterResult(
+                status=RetrievalStatus.NETWORK_ERROR,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_url=product_url,
+                source_type="authorized_api",
+                source_detail="Configured Authorized Review Feed",
+                message="Authorized review feed timed out.",
             )
         except requests.RequestException as exc:
             return AdapterResult(
@@ -167,9 +238,13 @@ class BasePlatformAdapter(ABC):
             )
 
         if resp.status_code != 200:
+            retry_after = parse_retry_after(
+                getattr(resp, "headers", {}).get("Retry-After")
+            )
+            is_restricted = resp.status_code in {401, 403, 429}
             return AdapterResult(
                 status=RetrievalStatus.RESTRICTED_ACCESS
-                if resp.status_code in {401, 403, 429}
+                if is_restricted
                 else RetrievalStatus.UNAVAILABLE,
                 platform=self.platform_name,
                 product_id=product_id,
@@ -177,6 +252,7 @@ class BasePlatformAdapter(ABC):
                 source_type="authorized_api",
                 source_detail="Configured Authorized Review Feed",
                 http_status=resp.status_code,
+                retry_after_seconds=retry_after,
                 message=f"Authorized feed returned HTTP {resp.status_code}.",
             )
 
@@ -251,85 +327,142 @@ class BasePlatformAdapter(ABC):
 
     def fetch_public_metadata_and_reviews(self, url: str) -> AdapterResult:
         """
-        Perform a polite, single HTTP check for publicly exposed product metadata
-        and structured JSON-LD reviews without bypassing CAPTCHAs or bot protections.
+        Perform a polite HTTP check for publicly exposed product metadata and
+        structured JSON-LD reviews without bypassing CAPTCHAs, rate limits, or
+        anti-bot protections.
         """
         cleaned_url = url.strip()
         product_id = self.extract_product_id(cleaned_url)
+        inferred_name = self._infer_name_from_url(cleaned_url, product_id)
 
-        # 1. Use authorized feed first if configured
+        # 1. Use authorized review feed first if configured
         feed_result = self.fetch_from_authorized_feed(cleaned_url, product_id)
         if feed_result is not None:
             return feed_result
 
-        # 2. Polite HTTP GET without anti-bot evasion
+        # 2. Check optional official metadata API (e.g., Flipkart Affiliate catalog API)
+        api_product_name = self.enrich_permitted_metadata(cleaned_url, product_id)
+        if api_product_name:
+            inferred_name = api_product_name
+
+        # 3. Polite HTTP GET without anti-bot evasion (never retries 429)
         headers = {
-            "User-Agent": "SentimartAcademicProject/1.0 (+https://streamlit.io)",
+            "User-Agent": "SentimartAcademicProject/1.0 (+https://sentimart-ai.streamlit.app)",
             "Accept": "text/html,application/xhtml+xml",
             "Accept-Language": "en-IN,en;q=0.9",
         }
         try:
-            response = requests.get(
-                cleaned_url,
-                headers=headers,
-                timeout=settings.http_timeout_seconds,
-                allow_redirects=True,
-            )
+            response = self._http_get_with_transient_retry(cleaned_url, headers=headers)
         except requests.Timeout:
             return AdapterResult(
                 status=RetrievalStatus.NETWORK_ERROR,
                 platform=self.platform_name,
                 product_id=product_id,
+                product_name=inferred_name,
                 product_url=cleaned_url,
                 source_type="public_web_check",
                 source_detail=f"{self.platform_name} Public Page Check",
-                message="Request timed out while contacting the platform. Please upload a CSV or paste reviews manually.",
+                message=(
+                    f"Request to {self.platform_name} timed out after {settings.http_timeout_seconds}s. "
+                    "Please upload a CSV or paste reviews manually."
+                ),
             )
         except requests.RequestException as exc:
             return AdapterResult(
                 status=RetrievalStatus.NETWORK_ERROR,
                 platform=self.platform_name,
                 product_id=product_id,
+                product_name=inferred_name,
                 product_url=cleaned_url,
                 source_type="public_web_check",
                 source_detail=f"{self.platform_name} Public Page Check",
                 message=f"Network error contacting {self.platform_name}: {exc}",
             )
 
-        if response.status_code == 404:
+        if response.status_code in {404, 410}:
             return AdapterResult(
                 status=RetrievalStatus.UNAVAILABLE,
                 platform=self.platform_name,
                 product_id=product_id,
-                product_url=cleaned_url,
-                source_type="public_web_check",
-                source_detail=f"{self.platform_name} Public Page Check",
-                http_status=404,
-                message="Product page returned HTTP 404 (Not Found / Unavailable).",
-            )
-
-        if response.status_code in {401, 403, 429, 503}:
-            return AdapterResult(
-                status=RetrievalStatus.RESTRICTED_ACCESS,
-                platform=self.platform_name,
-                product_id=product_id,
+                product_name=inferred_name,
                 product_url=cleaned_url,
                 source_type="public_web_check",
                 source_detail=f"{self.platform_name} Public Page Check",
                 http_status=response.status_code,
+                message=f"Product page on {self.platform_name} is unavailable (HTTP {response.status_code}).",
+            )
+
+        if response.status_code == 429:
+            retry_after = parse_retry_after(
+                getattr(response, "headers", {}).get("Retry-After")
+            )
+            wait_note = (
+                f" Server requested Retry-After: {retry_after}s."
+                if retry_after is not None
+                else ""
+            )
+            return AdapterResult(
+                status=RetrievalStatus.RESTRICTED_ACCESS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_name=inferred_name,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=429,
+                retry_after_seconds=retry_after,
+                message=(
+                    f"{self.platform_name} rate-limited automated requests (HTTP 429).{wait_note} "
+                    "Rate limits and anti-bot controls are respected and never bypassed. "
+                    "Use CSV Upload, Manual Paste, or Sample Data below."
+                ),
+            )
+
+        if response.status_code in {401, 403, 503}:
+            retry_after = parse_retry_after(
+                getattr(response, "headers", {}).get("Retry-After")
+            )
+            return AdapterResult(
+                status=RetrievalStatus.RESTRICTED_ACCESS,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_name=inferred_name,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=response.status_code,
+                retry_after_seconds=retry_after,
                 message=(
                     f"{self.platform_name} restricted automated access (HTTP {response.status_code}). "
                     "Anti-bot protections are never bypassed. Use CSV Upload, Manual Paste, or Sample Data below."
                 ),
             )
 
+        if response.status_code >= 500:
+            return AdapterResult(
+                status=RetrievalStatus.UNAVAILABLE,
+                platform=self.platform_name,
+                product_id=product_id,
+                product_name=inferred_name,
+                product_url=cleaned_url,
+                source_type="public_web_check",
+                source_detail=f"{self.platform_name} Public Page Check",
+                http_status=response.status_code,
+                message=(
+                    f"{self.platform_name} returned a temporary server error (HTTP {response.status_code}). "
+                    "Please upload a CSV or paste reviews manually."
+                ),
+            )
+
         html_text = response.text or ""
         lower_html = html_text.lower()
-        if any(marker in lower_html for marker in ANTI_BOT_MARKERS):
+        markers = ANTI_BOT_MARKERS + self.extra_anti_bot_markers
+        if any(marker in lower_html for marker in markers):
             return AdapterResult(
                 status=RetrievalStatus.RESTRICTED_ACCESS,
                 platform=self.platform_name,
                 product_id=product_id,
+                product_name=inferred_name,
                 product_url=cleaned_url,
                 source_type="public_web_check",
                 source_detail=f"{self.platform_name} Public Page Check",
@@ -343,7 +476,7 @@ class BasePlatformAdapter(ABC):
         soup = BeautifulSoup(html_text, "html.parser")
         product_name, jsonld_reviews = self._parse_public_schema(soup)
         if not product_name:
-            product_name = self._infer_name_from_url(cleaned_url, product_id)
+            product_name = inferred_name
 
         if jsonld_reviews:
             return AdapterResult(
@@ -437,7 +570,7 @@ class BasePlatformAdapter(ABC):
         """Build a readable fallback product name from the URL path."""
         path_parts = [p for p in urlparse(url).path.split("/") if p]
         for part in path_parts:
-            if part not in {"dp", "gp", "product", "p", "product-reviews"} and not re.fullmatch(
+            if part not in {"dp", "gp", "product", "p", "dl", "product-reviews"} and not re.fullmatch(
                 r"[A-Z0-9]{10}", part
             ):
                 readable = re.sub(r"[-_]+", " ", part).strip()
