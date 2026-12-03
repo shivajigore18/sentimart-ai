@@ -17,6 +17,8 @@ from database.db import list_analysis_history
 from services.analysis import extract_sentiment_keywords, filter_reviews_df
 from services.base_adapter import RetrievalStatus
 from utils.ui_helpers import (
+    ACCENT_RED,
+    BG_CARD,
     SENTIMENT_COLORS,
     get_plotly_template,
     get_theme_mode,
@@ -24,6 +26,7 @@ from utils.ui_helpers import (
     render_history_selector,
     render_kpi_cards,
     render_source_banner,
+    style_plotly_figure,
 )
 
 logger = logging.getLogger(__name__)
@@ -80,7 +83,7 @@ def generate_wordcloud_array(
 
     text_blob = " ".join(cleaned_words)
     colormap = _resolve_safe_colormap(is_dark)
-    background = "#162033" if is_dark else "#FFFFFF"
+    background = BG_CARD if is_dark else "#FFFFFF"
 
     try:
         wc = WordCloud(
@@ -119,8 +122,13 @@ def render() -> None:
         and getattr(last_res, "status", None) is not None
         and last_res.status != RetrievalStatus.SUCCESS
     ):
+        platform_label = (
+            getattr(last_res, "platform", "")
+            or getattr(last_res, "provider_name", "")
+            or "Marketplace"
+        )
         st.warning(
-            f"**{last_res.platform} URL Status ({last_res.status.value.replace('_', ' ').title()})**: "
+            f"**{platform_label} URL Status ({last_res.status.value.replace('_', ' ').title()})**: "
             f"{last_res.message}"
         )
 
@@ -238,6 +246,7 @@ def render() -> None:
             template=template,
         )
         fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+        style_plotly_figure(fig_pie)
         st.plotly_chart(fig_pie, use_container_width=True)
 
     with c_right:
@@ -259,6 +268,7 @@ def render() -> None:
             template=template,
         )
         fig_bar.update_layout(showlegend=False)
+        style_plotly_figure(fig_bar)
         st.plotly_chart(fig_bar, use_container_width=True)
 
     # Row 2: Rating Distribution + Sentiment Trend Over Time
@@ -285,6 +295,7 @@ def render() -> None:
                 title="Star Rating Distribution vs. Predicted Sentiment",
                 template=template,
             )
+            style_plotly_figure(fig_rat)
             st.plotly_chart(fig_rat, use_container_width=True)
 
     with c_trend:
@@ -308,7 +319,8 @@ def render() -> None:
                     y=trend["Sentiment_Score"],
                     mode="lines+markers",
                     name="Sentiment Score (0-100)",
-                    line=dict(color="#4F46E5", width=3),
+                    line=dict(color=ACCENT_RED, width=3),
+                    marker=dict(color=ACCENT_RED, size=8),
                 )
             )
             fig_trend.update_layout(
@@ -317,6 +329,7 @@ def render() -> None:
                 yaxis_range=[0, 100],
                 template=template,
             )
+            style_plotly_figure(fig_trend)
             st.plotly_chart(fig_trend, use_container_width=True)
 
     # Row 3: Positive & Negative Keywords + Word Cloud
@@ -334,6 +347,7 @@ def render() -> None:
                 color_discrete_sequence=["#10B981"],
                 template=template,
             )
+            style_plotly_figure(fig_pos)
             st.plotly_chart(fig_pos, use_container_width=True)
         else:
             st.info("No positive keywords found in the filtered subset.")
@@ -350,6 +364,7 @@ def render() -> None:
                 color_discrete_sequence=["#EF4444"],
                 template=template,
             )
+            style_plotly_figure(fig_neg)
             st.plotly_chart(fig_neg, use_container_width=True)
         else:
             st.info("No negative keywords found in the filtered subset.")

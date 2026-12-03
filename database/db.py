@@ -40,12 +40,15 @@ def init_db(database_url: str | None = None) -> sessionmaker[Session]:
         Base.metadata.create_all(engine)
         return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
-    if _ENGINE is None or _SESSION_FACTORY is None:
+    if _SESSION_FACTORY is not None:
+        return _SESSION_FACTORY
+
+    if _ENGINE is None:
         _ENGINE = create_db_engine()
-        Base.metadata.create_all(_ENGINE)
-        _SESSION_FACTORY = sessionmaker(
-            bind=_ENGINE, autoflush=False, expire_on_commit=False
-        )
+    Base.metadata.create_all(_ENGINE)
+    _SESSION_FACTORY = sessionmaker(
+        bind=_ENGINE, autoflush=False, expire_on_commit=False
+    )
     return _SESSION_FACTORY
 
 

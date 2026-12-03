@@ -7,6 +7,11 @@ import streamlit as st
 
 from services.analysis import AnalysisOutput, run_sentiment_pipeline
 from services.base_adapter import AdapterResult, RawReview, RetrievalStatus
+from services.providers.base import (
+    UNVERIFIED_PRODUCT_NAME,
+    ProductMetadata,
+    ProviderReviewResult,
+)
 from services.review_processor import (
     get_csv_template_bytes,
     list_sample_products,
@@ -19,21 +24,38 @@ from utils.ui_helpers import get_cached_analyzer, navigate_to, render_kpi_cards
 PLATFORMS = ["Amazon India", "Flipkart", "Meesho", "Other / Custom"]
 
 
-def sync_prefill_from_result(result: AdapterResult) -> None:
+def _best_usable_product_name(
+    product_name: str, platform: str, url_slug_hint: str = ""
+) -> str:
+    """Return a clean editable default name without ever showing an unverified code."""
+    cleaned = (product_name or "").strip()
+    if cleaned and cleaned != UNVERIFIED_PRODUCT_NAME:
+        return cleaned
+    if url_slug_hint:
+        return url_slug_hint
+    return f"{platform} Product" if platform and platform != "Unknown" else "Custom Product"
+
+
+def sync_prefill_from_result(result: AdapterResult | ProductMetadata) -> None:
     """Sync detected product metadata across session state and import widget keys."""
-    prod = (result.product_name or "").strip()
+    if isinstance(result, ProductMetadata):
+        prod = _best_usable_product_name(
+            result.product_name, result.platform, result.url_slug_hint
+        )
+    else:
+        prod = (result.product_name or "").strip()
     plat = result.platform if result.platform in PLATFORMS else "Other / Custom"
 
     if prod:
         st.session_state["prefill_product_name"] = prod
     st.session_state["prefill_platform_name"] = plat
 
-    for prefix in ("home_fb_csv", "url_fb_csv", "tab_csv"):
+    for prefix in ("confirm_fb_csv", "home_fb_csv", "url_fb_csv", "tab_csv"):
         if prod:
             st.session_state[f"{prefix}_prod_name"] = prod
         st.session_state[f"{prefix}_plat"] = plat
 
-    for prefix in ("home_fb_man", "url_fb_man", "tab_man"):
+    for prefix in ("confirm_fb_man", "home_fb_man", "url_fb_man", "tab_man"):
         if prod:
             st.session_state[f"{prefix}_man_prod"] = prod
         st.session_state[f"{prefix}_man_plat"] = plat
@@ -63,6 +85,7 @@ def run_and_open_dashboard(
             persist=True,
         )
     st.session_state["active_analysis_id"] = output.analysis_id
+    st.session_state.pop("last_adapter_result", None)
     st.success(
         f"Completed sentiment analysis for **{output.summary['product_name']}** "
         f"({output.summary['total_reviews']} reviews · Score: {output.summary['overall_sentiment_score']:.1f}/100)."
@@ -226,7 +249,7 @@ def render_sample_demo_block(key_prefix: str) -> None:
     """Render a clearly labeled Demo / Sample Reviews section strictly separated from live URLs."""
     st.info(
         "**Demo / Sample Reviews (Testing Only)**: These built-in datasets come from `data/sample_reviews.csv` "
-        "so you can test the ML model and dashboard charts. They are **never** presented as live customer reviews for a blocked URL."
+        "so you can test the ML model and dashboard charts. They are **never** presented as live customer reviews for a confirmed URL."
     )
     samples = list_sample_products()
     if not samples:
@@ -259,9 +282,16 @@ def render_sample_demo_block(key_prefix: str) -> None:
         )
 
 
-def render_restricted_fallback_panel(result: AdapterResult, key_prefix: str) -> None:
+def render_restricted_fallback_panel(
+    result: AdapterResult | ProviderReviewResult,
+    key_prefix: str,
+    product_name_override: str = "",
+    platform_override: str = "",
+    product_url_override: str = "",
+    product_id_override: str | None = None,
+) -> None:
     """
-    Display a clear explanation when live review retrieval is blocked/restricted
+    Display a clear explanation when live review retrieval is blocked/unavailable
     and immediately present CSV Upload, Manual Review Paste, and Demo Sample tabs.
     """
     if result.status in {
@@ -272,41 +302,35 @@ def render_restricted_fallback_panel(result: AdapterResult, key_prefix: str) -> 
         return
 
     status_title = result.status.value.replace("_", " ").title()
-    detected_name = result.product_name or f"{result.platform} Product"
-    detected_plat = result.platform if result.platform in PLATFORMS else "Other / Custom"
+    platform_name = platform_override or getattr(result, "platform", "") or "Custom"
+    detected_name = _best_usable_product_name(
+        product_name_override or getattr(result, "product_name", ""),
+        platform_name,
+    )
+    detected_plat = platform_name if platform_name in PLATFORMS else "Other / Custom"
+    resolved_url = product_url_override or getattr(result, "product_url", "")
+    resolved_id = (
+        product_id_override
+        if product_id_override is not None
+        else getattr(result, "product_id", None)
+    )
 
     st.warning(
-        f"**{status_title} — Product Metadata Identified, Live Reviews Not Retrieved**\n\n"
+        f"**{status_title} — Live Reviews Could Not Be Retrieved**\n\n"
         f"{result.message}"
     )
 
-    meta_parts = [
-        f"Platform: **{result.platform}**",
-        f"Product: **{detected_name}**",
-    ]
-    if result.product_id:
-        meta_parts.append(f"Product ID: `{result.product_id}`")
+    meta_parts = [f"Platform: **{platform_name}**", f"Product: **{detected_name}**"]
+    if resolved_id:
+        meta_parts.append(f"Product ID: `{resolved_id}`")
     if result.http_status:
         meta_parts.append(f"HTTP: `{result.http_status}`")
     if result.retry_after_seconds is not None:
         meta_parts.append(f"Retry-After: `{result.retry_after_seconds}s`")
     st.caption(" | ".join(meta_parts))
 
-    with st.expander("URL Check Technical Details", expanded=False):
-        st.write(
-            {
-                "status": result.status.value,
-                "platform": result.platform,
-                "product_id": result.product_id,
-                "product_name": detected_name,
-                "http_status": result.http_status,
-                "retry_after_seconds": result.retry_after_seconds,
-                "message": result.message,
-            }
-        )
-
     st.markdown(
-        f"#### Complete Sentiment Analysis for **{detected_name}** ({result.platform})"
+        f"#### Supply Reviews for **{detected_name}** ({platform_name})"
     )
     tab_csv, tab_manual, tab_demo = st.tabs(
         [
@@ -320,8 +344,8 @@ def render_restricted_fallback_panel(result: AdapterResult, key_prefix: str) -> 
             key_prefix=f"{key_prefix}_fb_csv",
             default_product=detected_name,
             default_platform=detected_plat,
-            product_url=result.product_url,
-            external_id=result.product_id,
+            product_url=resolved_url,
+            external_id=resolved_id,
             auto_analyze_on_upload=True,
         )
     with tab_manual:
@@ -329,8 +353,8 @@ def render_restricted_fallback_panel(result: AdapterResult, key_prefix: str) -> 
             key_prefix=f"{key_prefix}_fb_man",
             default_product=detected_name,
             default_platform=detected_plat,
-            product_url=result.product_url,
-            external_id=result.product_id,
+            product_url=resolved_url,
+            external_id=resolved_id,
         )
     with tab_demo:
         render_sample_demo_block(key_prefix=f"{key_prefix}_fb_demo")

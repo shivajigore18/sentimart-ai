@@ -8,7 +8,12 @@ import streamlit as st
 from database.db import list_analysis_history
 from services.analysis import build_comparison_table, run_sentiment_pipeline
 from services.review_processor import list_sample_products, load_sample_reviews
-from utils.ui_helpers import SENTIMENT_COLORS, get_cached_analyzer, get_plotly_template
+from utils.ui_helpers import (
+    SENTIMENT_COLORS,
+    get_cached_analyzer,
+    get_plotly_template,
+    style_plotly_figure,
+)
 
 
 def render() -> None:
@@ -107,6 +112,7 @@ def render() -> None:
             template=template,
         )
         fig_pct.update_layout(xaxis_title="", yaxis_range=[0, 100])
+        style_plotly_figure(fig_pct)
         st.plotly_chart(fig_pct, use_container_width=True)
 
     with c2:
@@ -116,10 +122,12 @@ def render() -> None:
             y="Sentiment Score (0-100)",
             color="Platform",
             text="Sentiment Score (0-100)",
+            color_discrete_sequence=["#E50914", "#3B82F6", "#F59E0B", "#10B981"],
             title="Overall Sentiment Score (0–100)",
             template=template,
         )
         fig_score.update_layout(yaxis_range=[0, 100], xaxis_title="")
+        style_plotly_figure(fig_score)
         st.plotly_chart(fig_score, use_container_width=True)
 
     rated_comp = comp_df.dropna(subset=["Average Rating"]).copy()
@@ -130,10 +138,12 @@ def render() -> None:
             y="Average Rating",
             color="Platform",
             text="Average Rating",
+            color_discrete_sequence=["#E50914", "#3B82F6", "#F59E0B", "#10B981"],
             title="Average Customer Star Rating Comparison (1–5★)",
             template=template,
         )
         fig_rat.update_layout(yaxis_range=[0, 5], xaxis_title="")
+        style_plotly_figure(fig_rat)
         st.plotly_chart(fig_rat, use_container_width=True)
 
     st.download_button(

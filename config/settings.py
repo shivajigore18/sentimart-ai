@@ -39,13 +39,30 @@ class Settings:
     )
     max_reviews_per_run: int = int(os.getenv("MAX_REVIEWS_PER_RUN", "500"))
 
-    # Optional authorized external feed / API credentials
+    # Optional authorized external feed / official affiliate credentials
     amazon_api_key: str = os.getenv("AMAZON_API_KEY", "")
     amazon_partner_tag: str = os.getenv("AMAZON_PARTNER_TAG", "")
     flipkart_affiliate_id: str = os.getenv("FLIPKART_AFFILIATE_ID", "")
     flipkart_affiliate_token: str = os.getenv("FLIPKART_AFFILIATE_TOKEN", "")
     authorized_review_feed_url: str = os.getenv("AUTHORIZED_REVIEW_FEED_URL", "")
     authorized_review_feed_token: str = os.getenv("AUTHORIZED_REVIEW_FEED_TOKEN", "")
+
+    # Optional third-party ReviewProvider API keys (read from env / Streamlit secrets only)
+    serpapi_api_key: str = os.getenv("SERPAPI_API_KEY", "")
+    rainforest_api_key: str = os.getenv("RAINFOREST_API_KEY", "")
+
+    apify_api_token: str = os.getenv("APIFY_API_TOKEN", "")
+    apify_amazon_actor_id: str = os.getenv("APIFY_AMAZON_ACTOR_ID", "")
+    apify_flipkart_actor_id: str = os.getenv("APIFY_FLIPKART_ACTOR_ID", "")
+    apify_meesho_actor_id: str = os.getenv("APIFY_MEESHO_ACTOR_ID", "")
+
+    rapidapi_key: str = os.getenv("RAPIDAPI_KEY", "")
+    rapidapi_amazon_url: str = os.getenv("RAPIDAPI_AMAZON_URL", "")
+    rapidapi_amazon_host: str = os.getenv("RAPIDAPI_AMAZON_HOST", "")
+    rapidapi_flipkart_url: str = os.getenv("RAPIDAPI_FLIPKART_URL", "")
+    rapidapi_flipkart_host: str = os.getenv("RAPIDAPI_FLIPKART_HOST", "")
+    rapidapi_meesho_url: str = os.getenv("RAPIDAPI_MEESHO_URL", "")
+    rapidapi_meesho_host: str = os.getenv("RAPIDAPI_MEESHO_HOST", "")
 
 
 settings = Settings()

@@ -1,26 +1,26 @@
-"""Analyze Product page: URL validation/retrieval, CSV upload, manual paste, demo sample."""
+"""Analyze Product page: URL identification -> Confirm, CSV upload, manual paste, demo sample."""
 
 from __future__ import annotations
 
+import pandas as pd
 import streamlit as st
 
 from services.base_adapter import RetrievalStatus
-from services.review_processor import analyze_product_url
+from services.providers.registry import identify_product_metadata, list_provider_statuses
 from utils.import_ui import (
     render_csv_import_block,
     render_manual_import_block,
-    render_restricted_fallback_panel,
     render_sample_demo_block,
-    run_and_open_dashboard,
     sync_prefill_from_result,
 )
+from utils.ui_helpers import navigate_to
 
 
 def render() -> None:
     """Render the Analyze Product ingestion workflow page."""
     st.title("Analyze Product Reviews")
     st.caption(
-        "Retrieve permitted reviews via URL/authorized feed, upload a CSV dataset, "
+        "Identify and confirm a product URL, upload a CSV dataset, "
         "paste multiple reviews manually, or inspect a clearly labeled demo sample dataset."
     )
 
@@ -37,7 +37,7 @@ def render() -> None:
         st.markdown("#### Paste E-Commerce Product URL")
         st.info(
             "Supports **Amazon India** (`amazon.in`, `amzn.in`), **Flipkart** (`flipkart.com`, `dl.flipkart.com`), and **Meesho** (`meesho.com`). "
-            "If automated review retrieval is blocked (CAPTCHA, bot verification, or HTTP 429), an inline CSV / Manual Review workflow opens immediately with your detected product name and platform."
+            "Submitting a URL opens the **Product Confirmation** screen first so you can verify the exact product before retrieval and sentiment analysis."
         )
 
         url_val = st.text_input(
@@ -46,34 +46,25 @@ def render() -> None:
             placeholder="https://www.amazon.in/dp/B09XS7JWHH  or  https://dl.flipkart.com/s/...",
             key="analyze_url_input",
         )
-        if st.button("Check URL & Retrieve Reviews", type="primary", key="btn_check_url"):
+        if st.button("Identify Product & Continue", type="primary", key="btn_check_url"):
             st.session_state["pending_url"] = url_val.strip()
-            with st.spinner("Validating URL and checking permitted retrieval sources..."):
-                res = analyze_product_url(url_val)
-            st.session_state["last_adapter_result"] = res
+            with st.spinner("Detecting marketplace and extracting product metadata..."):
+                meta = identify_product_metadata(url_val)
 
-            if res.status == RetrievalStatus.SUCCESS and res.reviews:
-                run_and_open_dashboard(
-                    raw_reviews=res.reviews,
-                    product_name=res.product_name,
-                    platform_name=res.platform,
-                    product_url=res.product_url,
-                    external_id=res.product_id,
-                    source_type=res.source_type,
-                    source_detail=res.source_detail,
-                )
-            elif res.status in {RetrievalStatus.INVALID_URL, RetrievalStatus.UNSUPPORTED_PLATFORM}:
-                st.error(res.message)
+            if meta.status in {RetrievalStatus.INVALID_URL, RetrievalStatus.UNSUPPORTED_PLATFORM}:
+                st.error(meta.message)
             else:
-                sync_prefill_from_result(res)
+                st.session_state["pending_product_metadata"] = meta
+                st.session_state.pop("confirmed_fallback_result", None)
+                sync_prefill_from_result(meta)
+                navigate_to("confirm")
 
-        last_res = st.session_state.get("last_adapter_result")
-        if last_res is not None and last_res.status not in {
-            RetrievalStatus.SUCCESS,
-            RetrievalStatus.INVALID_URL,
-            RetrievalStatus.UNSUPPORTED_PLATFORM,
-        }:
-            render_restricted_fallback_panel(last_res, key_prefix="url")
+        with st.expander("Configured ReviewProvider Status (Optional API Keys)", expanded=False):
+            st.caption(
+                "No paid API keys are required to use Sentimart AI. Optional provider keys can be added in `.env` or Streamlit Secrets."
+            )
+            prov_df = pd.DataFrame(list_provider_statuses())
+            st.dataframe(prov_df, use_container_width=True, hide_index=True)
 
     with tab_csv:
         st.markdown("#### Upload Customer Reviews CSV")

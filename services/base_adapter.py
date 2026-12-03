@@ -55,6 +55,8 @@ class AdapterResult:
     platform: str
     product_id: str | None = None
     product_name: str = ""
+    product_image_url: str = ""
+    metadata_verified: bool = False
     product_url: str = ""
     source_type: str = ""
     source_detail: str = ""
@@ -526,7 +528,8 @@ class BasePlatformAdapter(ABC):
             )
 
         soup = BeautifulSoup(html_text, "html.parser")
-        product_name, jsonld_reviews = self._parse_public_schema(soup)
+        product_name, product_image_url, jsonld_reviews = self._parse_public_schema(soup)
+        metadata_verified = bool(product_name)
         if not product_name:
             product_name = inferred_name
 
@@ -536,6 +539,8 @@ class BasePlatformAdapter(ABC):
                 platform=self.platform_name,
                 product_id=product_id,
                 product_name=product_name,
+                product_image_url=product_image_url,
+                metadata_verified=metadata_verified,
                 product_url=cleaned_url,
                 source_type="public_json_ld",
                 source_detail=f"{self.platform_name} Public Structured Metadata",
@@ -549,6 +554,8 @@ class BasePlatformAdapter(ABC):
             platform=self.platform_name,
             product_id=product_id,
             product_name=product_name,
+            product_image_url=product_image_url,
+            metadata_verified=metadata_verified,
             product_url=cleaned_url,
             source_type="public_metadata_only",
             source_detail=f"{self.platform_name} Public Metadata Only",
@@ -560,16 +567,49 @@ class BasePlatformAdapter(ABC):
             ),
         )
 
+    @staticmethod
+    def _is_generic_or_error_title(title: str) -> bool:
+        """Return True if an HTML title looks like a generic site/CAPTCHA/error title."""
+        low = (title or "").strip().lower()
+        if len(low) < 4:
+            return True
+        generic = (
+            "amazon.in",
+            "flipkart.com",
+            "meesho",
+            "online shopping",
+            "robot check",
+            "captcha",
+            "access denied",
+            "attention required",
+            "just a moment",
+            "something went wrong",
+            "404",
+        )
+        return any(low == g or (len(low) < 35 and g in low) for g in generic)
+
     def _parse_public_schema(
         self, soup: BeautifulSoup
-    ) -> tuple[str, list[RawReview]]:
-        """Extract product title and any publicly embedded JSON-LD reviews."""
+    ) -> tuple[str, str, list[RawReview]]:
+        """Extract verified product title, image URL, and any embedded JSON-LD reviews."""
         product_name = ""
+        product_image_url = ""
+
         og_title = soup.find("meta", attrs={"property": "og:title"})
         if og_title and og_title.get("content"):
-            product_name = str(og_title["content"]).strip()
-        elif soup.title and soup.title.string:
-            product_name = soup.title.string.strip()
+            candidate = str(og_title["content"]).strip()
+            if not self._is_generic_or_error_title(candidate):
+                product_name = candidate
+        if not product_name and soup.title and soup.title.string:
+            candidate = soup.title.string.strip()
+            if not self._is_generic_or_error_title(candidate):
+                product_name = candidate
+
+        og_image = soup.find("meta", attrs={"property": "og:image"})
+        if og_image and og_image.get("content"):
+            img_candidate = str(og_image["content"]).strip()
+            if is_valid_http_url(img_candidate):
+                product_image_url = img_candidate
 
         extracted_reviews: list[RawReview] = []
         for script in soup.find_all("script", attrs={"type": "application/ld+json"}):
@@ -587,7 +627,18 @@ class BasePlatformAdapter(ABC):
                     continue
                 if node.get("@type") == "Product":
                     if node.get("name"):
-                        product_name = str(node["name"]).strip()
+                        candidate = str(node["name"]).strip()
+                        if not self._is_generic_or_error_title(candidate):
+                            product_name = candidate
+                    img_field = node.get("image")
+                    if not product_image_url and img_field:
+                        img_candidate = (
+                            str(img_field[0]).strip()
+                            if isinstance(img_field, list) and img_field
+                            else str(img_field).strip()
+                        )
+                        if is_valid_http_url(img_candidate):
+                            product_image_url = img_candidate
                     rev_block = node.get("review") or []
                     if isinstance(rev_block, dict):
                         rev_block = [rev_block]
@@ -616,7 +667,7 @@ class BasePlatformAdapter(ABC):
                                 platform_name=self.platform_name,
                             )
                         )
-        return product_name, extracted_reviews
+        return product_name, product_image_url, extracted_reviews
 
     def _infer_name_from_url(self, url: str, product_id: str | None) -> str:
         """Build a readable fallback product name from the URL slug, skipping short codes."""

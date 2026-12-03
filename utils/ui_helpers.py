@@ -1,4 +1,4 @@
-"""Shared Streamlit UI helpers, CSS theming, cached model loader, and KPI components."""
+"""Shared Streamlit UI helpers, Black & Red SaaS CSS theming, cached model loader, and KPIs."""
 
 from __future__ import annotations
 
@@ -10,19 +10,29 @@ import streamlit as st
 from database.db import delete_analysis, get_analysis_bundle, init_db, list_analysis_history
 from models.sentiment_model import SentimentAnalyzer, get_sentiment_analyzer
 
+# Distinct, accessible chart colors on dark #1C1C1C surfaces
 SENTIMENT_COLORS: dict[str, str] = {
     "Positive": "#10B981",
     "Neutral": "#F59E0B",
     "Negative": "#EF4444",
 }
 
+ACCENT_RED = "#E50914"
+ACCENT_DARK_RED = "#B20710"
+BG_MAIN = "#0B0B0B"
+BG_SIDEBAR = "#151515"
+BG_CARD = "#1C1C1C"
+BORDER_SUBTLE = "#2B2B2B"
+TEXT_PRIMARY = "#FFFFFF"
+TEXT_SECONDARY = "#B3B3B3"
+
 SOURCE_LABELS: dict[str, str] = {
-    "authorized_api": "Authorized API / Feed",
+    "authorized_api": "Authorized API / Provider",
     "public_json_ld": "Public Structured Metadata",
     "public_metadata_only": "Public Metadata Only",
     "csv_upload": "Uploaded CSV File",
     "manual_paste": "Manual Review Paste",
-    "sample_dataset": "Sample Demo Dataset",
+    "sample_dataset": "Demo Sample Dataset (Testing Only)",
 }
 
 
@@ -35,90 +45,172 @@ def get_cached_analyzer() -> SentimentAnalyzer:
 
 
 def get_theme_mode() -> str:
-    """Return current UI theme ('Light' or 'Dark')."""
-    if "theme_mode" not in st.session_state:
-        st.session_state["theme_mode"] = "Light"
-    return str(st.session_state["theme_mode"])
+    """Return active UI theme mode (fixed Dark Black & Red SaaS theme)."""
+    st.session_state["theme_mode"] = "Dark"
+    return "Dark"
 
 
 def get_plotly_template() -> str:
-    """Return matching Plotly template name for active theme."""
-    return "plotly_dark" if get_theme_mode() == "Dark" else "plotly_white"
+    """Return matching Plotly template for the dark #1C1C1C theme."""
+    return "plotly_dark"
+
+
+def style_plotly_figure(fig: Any) -> Any:
+    """Apply consistent Black & Red SaaS dark-card styling to a Plotly figure."""
+    fig.update_layout(
+        template="plotly_dark",
+        paper_bgcolor=BG_CARD,
+        plot_bgcolor=BG_CARD,
+        font=dict(color=TEXT_PRIMARY),
+        title_font=dict(color=TEXT_PRIMARY, size=16),
+        legend=dict(font=dict(color=TEXT_SECONDARY)),
+        xaxis=dict(gridcolor="#2A2A2A", zerolinecolor="#2A2A2A"),
+        yaxis=dict(gridcolor="#2A2A2A", zerolinecolor="#2A2A2A"),
+    )
+    return fig
 
 
 def inject_custom_css() -> None:
-    """Inject modern SaaS dashboard CSS supporting Light, Dark, and responsive screens."""
-    is_dark = get_theme_mode() == "Dark"
-    bg_page = "#0B1120" if is_dark else "#F8FAFC"
-    bg_sidebar = "#111827" if is_dark else "#FFFFFF"
-    bg_card = "#162033" if is_dark else "#FFFFFF"
-    border_col = "#24324B" if is_dark else "#E2E8F0"
-    text_main = "#F1F5F9" if is_dark else "#0F172A"
-    text_muted = "#94A3B8" if is_dark else "#475569"
-    pill_bg = "rgba(99, 102, 241, 0.22)" if is_dark else "rgba(79, 70, 229, 0.10)"
-    pill_fg = "#A5B4FC" if is_dark else "#4338CA"
-
+    """Inject consistent Black & Red (#0B0B0B / #E50914) SaaS CSS across all pages."""
+    st.session_state["theme_mode"] = "Dark"
     st.markdown(
         f"""
         <style>
         .stApp {{
-            background-color: {bg_page};
-            color: {text_main};
+            background-color: {BG_MAIN};
+            color: {TEXT_PRIMARY};
         }}
         section[data-testid="stSidebar"] {{
-            background-color: {bg_sidebar};
-            border-right: 1px solid {border_col};
+            background-color: {BG_SIDEBAR};
+            border-right: 1px solid {BORDER_SUBTLE};
+        }}
+        section[data-testid="stSidebar"] * {{
+            color: {TEXT_PRIMARY};
         }}
         .block-container {{
-            padding-top: 1.75rem;
+            padding-top: 1.65rem;
             padding-bottom: 2.5rem;
         }}
+        /* Primary buttons & form submit buttons */
+        .stButton > button[kind="primary"],
+        .stFormSubmitButton > button,
+        button[kind="primary"] {{
+            background-color: {ACCENT_RED} !important;
+            color: {TEXT_PRIMARY} !important;
+            border: 1px solid {ACCENT_RED} !important;
+            border-radius: 8px !important;
+            font-weight: 600 !important;
+            transition: background-color 0.15s ease, border-color 0.15s ease;
+        }}
+        .stButton > button[kind="primary"]:hover,
+        .stFormSubmitButton > button:hover,
+        button[kind="primary"]:hover {{
+            background-color: {ACCENT_DARK_RED} !important;
+            border-color: {ACCENT_DARK_RED} !important;
+            color: {TEXT_PRIMARY} !important;
+        }}
+        /* Secondary & download buttons */
+        .stButton > button[kind="secondary"],
+        .stDownloadButton > button {{
+            background-color: {BG_CARD} !important;
+            color: {TEXT_PRIMARY} !important;
+            border: 1px solid #3A3A3A !important;
+            border-radius: 8px !important;
+            font-weight: 600 !important;
+        }}
+        .stButton > button[kind="secondary"]:hover,
+        .stDownloadButton > button:hover {{
+            border-color: {ACCENT_RED} !important;
+            color: {TEXT_PRIMARY} !important;
+        }}
+        /* Tabs */
+        .stTabs [data-baseweb="tab-list"] {{
+            gap: 0.4rem;
+            border-bottom: 1px solid {BORDER_SUBTLE};
+        }}
+        .stTabs [data-baseweb="tab"] {{
+            background-color: {BG_SIDEBAR};
+            color: {TEXT_SECONDARY};
+            border-radius: 8px 8px 0 0;
+            padding: 0.5rem 1rem;
+            border: 1px solid transparent;
+        }}
+        .stTabs [aria-selected="true"] {{
+            background-color: {BG_CARD} !important;
+            color: {TEXT_PRIMARY} !important;
+            border-bottom: 2px solid {ACCENT_RED} !important;
+            font-weight: 700 !important;
+        }}
+        /* Inputs & selects */
+        .stTextInput input,
+        .stTextArea textarea,
+        .stNumberInput input,
+        .stDateInput input,
+        div[data-baseweb="select"] > div {{
+            background-color: {BG_SIDEBAR} !important;
+            color: {TEXT_PRIMARY} !important;
+            border: 1px solid #333333 !important;
+            border-radius: 8px !important;
+        }}
+        .stTextInput input:focus,
+        .stTextArea textarea:focus {{
+            border-color: {ACCENT_RED} !important;
+            box-shadow: 0 0 0 1px {ACCENT_RED} !important;
+        }}
+        [data-testid="stFileUploader"] section {{
+            background-color: {BG_SIDEBAR} !important;
+            border: 1px dashed #444444 !important;
+            border-radius: 10px !important;
+        }}
+        /* Cards & Hero */
         .saas-hero {{
-            background: linear-gradient(135deg, #312E81 0%, #4F46E5 55%, #0EA5E9 100%);
+            background: linear-gradient(135deg, #151515 0%, #2B0609 55%, #8A060D 100%);
+            border: 1px solid rgba(229, 9, 20, 0.45);
             padding: 1.85rem 2rem;
             border-radius: 16px;
-            color: #FFFFFF;
+            color: {TEXT_PRIMARY};
             margin-bottom: 1.5rem;
-            box-shadow: 0 10px 28px rgba(79, 70, 229, 0.22);
+            box-shadow: 0 12px 32px rgba(229, 9, 20, 0.16);
         }}
         .saas-hero h1 {{
             margin: 0 0 0.5rem 0;
             font-size: clamp(1.4rem, 2.5vw, 1.95rem);
             font-weight: 700;
-            color: #FFFFFF;
+            color: {TEXT_PRIMARY};
         }}
         .saas-hero p {{
             margin: 0;
             font-size: clamp(0.92rem, 1.3vw, 1.02rem);
-            color: #E0E7FF;
+            color: #E5E5E5;
             line-height: 1.55;
         }}
         .kpi-card {{
-            background-color: {bg_card};
-            border: 1px solid {border_col};
-            border-radius: 14px;
+            background-color: {BG_CARD};
+            border: 1px solid {BORDER_SUBTLE};
+            border-top: 2px solid {ACCENT_RED};
+            border-radius: 12px;
             padding: 0.95rem 1.05rem;
-            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+            box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
             height: 100%;
             margin-bottom: 0.5rem;
         }}
         .kpi-label {{
-            font-size: 0.76rem;
+            font-size: 0.74rem;
             text-transform: uppercase;
-            letter-spacing: 0.05em;
-            color: {text_muted};
+            letter-spacing: 0.06em;
+            color: {TEXT_SECONDARY};
             font-weight: 600;
             margin-bottom: 0.3rem;
         }}
         .kpi-value {{
             font-size: clamp(1.25rem, 2vw, 1.65rem);
             font-weight: 700;
-            color: {text_main};
+            color: {TEXT_PRIMARY};
             line-height: 1.2;
         }}
         .kpi-sub {{
             font-size: 0.78rem;
-            color: {text_muted};
+            color: {TEXT_SECONDARY};
             margin-top: 0.25rem;
         }}
         .source-pill {{
@@ -127,18 +219,29 @@ def inject_custom_css() -> None:
             border-radius: 999px;
             font-size: 0.78rem;
             font-weight: 600;
-            background-color: {pill_bg};
-            color: {pill_fg};
-            border: 1px solid rgba(99, 102, 241, 0.35);
+            background-color: rgba(229, 9, 20, 0.16);
+            color: #FF6B73;
+            border: 1px solid rgba(229, 9, 20, 0.45);
             margin-right: 0.45rem;
             margin-top: 0.25rem;
         }}
         .section-card {{
-            background-color: {bg_card};
-            border: 1px solid {border_col};
+            background-color: {BG_CARD};
+            border: 1px solid {BORDER_SUBTLE};
             border-radius: 14px;
             padding: 1.15rem 1.3rem;
             margin-bottom: 1rem;
+        }}
+        .confirm-card {{
+            background-color: {BG_CARD};
+            border: 1px solid #383838;
+            border-left: 4px solid {ACCENT_RED};
+            border-radius: 14px;
+            padding: 1.35rem 1.5rem;
+            margin-bottom: 1rem;
+        }}
+        .muted-text {{
+            color: {TEXT_SECONDARY};
         }}
         @media (max-width: 768px) {{
             .block-container {{
@@ -172,11 +275,11 @@ def render_source_banner(summary: dict[str, Any]) -> None:
         <div class="section-card">
             <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.75rem;">
                 <div>
-                    <div style="font-size:1.22rem; font-weight:700;">{product_name}</div>
-                    <div style="font-size:0.88rem; opacity:0.82; margin-top:0.15rem;">
-                        Platform: <b>{platform_name}</b> &nbsp;|&nbsp;
+                    <div style="font-size:1.22rem; font-weight:700; color:{TEXT_PRIMARY};">{product_name}</div>
+                    <div style="font-size:0.88rem; color:{TEXT_SECONDARY}; margin-top:0.15rem;">
+                        Platform: <b style="color:{TEXT_PRIMARY};">{platform_name}</b> &nbsp;|&nbsp;
                         Analyzed: {created_at} &nbsp;|&nbsp;
-                        Duplicates Removed: <b>{dups}</b>
+                        Duplicates Removed: <b style="color:{TEXT_PRIMARY};">{dups}</b>
                     </div>
                 </div>
                 <div>

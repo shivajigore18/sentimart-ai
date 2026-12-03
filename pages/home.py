@@ -1,4 +1,4 @@
-"""Home page featuring project overview, prominent URL input, fallback flow, and demos."""
+"""Home page featuring project overview, URL identification, and demo datasets."""
 
 from __future__ import annotations
 
@@ -8,16 +8,9 @@ import streamlit as st
 
 from database.db import init_db, list_analysis_history
 from services.base_adapter import RetrievalStatus
-from services.review_processor import (
-    analyze_product_url,
-    list_sample_products,
-    load_sample_reviews,
-)
-from utils.import_ui import (
-    render_restricted_fallback_panel,
-    run_and_open_dashboard,
-    sync_prefill_from_result,
-)
+from services.providers.registry import identify_product_metadata
+from services.review_processor import list_sample_products, load_sample_reviews
+from utils.import_ui import run_and_open_dashboard, sync_prefill_from_result
 from utils.ui_helpers import navigate_to
 
 
@@ -31,8 +24,8 @@ def render() -> None:
             <h1>Sentimart AI — E-Commerce Review Sentiment Intelligence</h1>
             <p>
                 Analyze customer opinions across <b>Amazon India</b>, <b>Flipkart</b>, and <b>Meesho</b>
-                using multilingual Transformer NLP. Detect true positive, negative, and neutral sentiment,
-                separate star ratings from text polarity, compare competing products, and export reports.
+                using multilingual Transformer NLP. Identify and confirm the exact product before running
+                sentiment classification, compare products, and export detailed reports.
             </p>
         </div>
         """,
@@ -42,7 +35,7 @@ def render() -> None:
     st.subheader("Analyze a Product URL")
     st.caption(
         "Paste a product link from Amazon India, Flipkart, or Meesho. "
-        "Only permitted public metadata or configured authorized feeds are queried — anti-bot walls and CAPTCHAs are never bypassed."
+        "We identify product details first so you can confirm the product before any analysis begins."
     )
 
     with st.form("home_url_form", clear_on_submit=False):
@@ -59,32 +52,16 @@ def render() -> None:
 
     if submitted:
         st.session_state["pending_url"] = url_input.strip()
-        with st.spinner("Validating URL and checking permitted retrieval sources..."):
-            result = analyze_product_url(url_input)
-        st.session_state["last_adapter_result"] = result
+        with st.spinner("Detecting marketplace and identifying product metadata..."):
+            meta = identify_product_metadata(url_input)
 
-        if result.status == RetrievalStatus.SUCCESS and result.reviews:
-            run_and_open_dashboard(
-                raw_reviews=result.reviews,
-                product_name=result.product_name,
-                platform_name=result.platform,
-                product_url=result.product_url,
-                external_id=result.product_id,
-                source_type=result.source_type,
-                source_detail=result.source_detail,
-            )
-        elif result.status in {RetrievalStatus.INVALID_URL, RetrievalStatus.UNSUPPORTED_PLATFORM}:
-            st.error(result.message)
+        if meta.status in {RetrievalStatus.INVALID_URL, RetrievalStatus.UNSUPPORTED_PLATFORM}:
+            st.error(meta.message)
         else:
-            sync_prefill_from_result(result)
-
-    last_res = st.session_state.get("last_adapter_result")
-    if last_res is not None and last_res.status not in {
-        RetrievalStatus.SUCCESS,
-        RetrievalStatus.INVALID_URL,
-        RetrievalStatus.UNSUPPORTED_PLATFORM,
-    }:
-        render_restricted_fallback_panel(last_res, key_prefix="home")
+            st.session_state["pending_product_metadata"] = meta
+            st.session_state.pop("confirmed_fallback_result", None)
+            sync_prefill_from_result(meta)
+            navigate_to("confirm")
 
     st.divider()
     st.subheader("Demo / Sample Product Datasets (Testing Only)")
@@ -100,9 +77,9 @@ def render() -> None:
                 st.markdown(
                     f"""
                     <div class="section-card">
-                        <div style="font-size:0.8rem; color:#6366F1; font-weight:600;">DEMO SAMPLE · {html.escape(item['platform_name'])}</div>
-                        <div style="font-size:1.05rem; font-weight:700; margin:0.2rem 0;">{html.escape(item['product_name'])}</div>
-                        <div style="font-size:0.85rem; opacity:0.8;">{html.escape(item['review_count'])} sample reviews (English + Hinglish)</div>
+                        <div style="font-size:0.8rem; color:#FF6B73; font-weight:600;">DEMO SAMPLE · {html.escape(item['platform_name'])}</div>
+                        <div style="font-size:1.05rem; font-weight:700; margin:0.2rem 0; color:#FFFFFF;">{html.escape(item['product_name'])}</div>
+                        <div style="font-size:0.85rem; color:#B3B3B3;">{html.escape(item['review_count'])} sample reviews (English + Hinglish)</div>
                     </div>
                     """,
                     unsafe_allow_html=True,
