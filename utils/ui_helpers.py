@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 import streamlit as st
 
-from database.db import get_analysis_bundle, init_db, list_analysis_history
+from database.db import delete_analysis, get_analysis_bundle, init_db, list_analysis_history
 from models.sentiment_model import SentimentAnalyzer, get_sentiment_analyzer
 
 SENTIMENT_COLORS: dict[str, str] = {
@@ -46,7 +47,7 @@ def get_plotly_template() -> str:
 
 
 def inject_custom_css() -> None:
-    """Inject modern SaaS dashboard CSS supporting Light and Dark themes."""
+    """Inject modern SaaS dashboard CSS supporting Light, Dark, and responsive screens."""
     is_dark = get_theme_mode() == "Dark"
     bg_page = "#0B1120" if is_dark else "#F8FAFC"
     bg_sidebar = "#111827" if is_dark else "#FFFFFF"
@@ -54,6 +55,8 @@ def inject_custom_css() -> None:
     border_col = "#24324B" if is_dark else "#E2E8F0"
     text_main = "#F1F5F9" if is_dark else "#0F172A"
     text_muted = "#94A3B8" if is_dark else "#475569"
+    pill_bg = "rgba(99, 102, 241, 0.22)" if is_dark else "rgba(79, 70, 229, 0.10)"
+    pill_fg = "#A5B4FC" if is_dark else "#4338CA"
 
     st.markdown(
         f"""
@@ -66,9 +69,13 @@ def inject_custom_css() -> None:
             background-color: {bg_sidebar};
             border-right: 1px solid {border_col};
         }}
+        .block-container {{
+            padding-top: 1.75rem;
+            padding-bottom: 2.5rem;
+        }}
         .saas-hero {{
             background: linear-gradient(135deg, #312E81 0%, #4F46E5 55%, #0EA5E9 100%);
-            padding: 2rem 2.2rem;
+            padding: 1.85rem 2rem;
             border-radius: 16px;
             color: #FFFFFF;
             margin-bottom: 1.5rem;
@@ -76,13 +83,13 @@ def inject_custom_css() -> None:
         }}
         .saas-hero h1 {{
             margin: 0 0 0.5rem 0;
-            font-size: 1.95rem;
+            font-size: clamp(1.4rem, 2.5vw, 1.95rem);
             font-weight: 700;
             color: #FFFFFF;
         }}
         .saas-hero p {{
             margin: 0;
-            font-size: 1.02rem;
+            font-size: clamp(0.92rem, 1.3vw, 1.02rem);
             color: #E0E7FF;
             line-height: 1.55;
         }}
@@ -90,26 +97,27 @@ def inject_custom_css() -> None:
             background-color: {bg_card};
             border: 1px solid {border_col};
             border-radius: 14px;
-            padding: 1.05rem 1.15rem;
+            padding: 0.95rem 1.05rem;
             box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
             height: 100%;
+            margin-bottom: 0.5rem;
         }}
         .kpi-label {{
-            font-size: 0.78rem;
+            font-size: 0.76rem;
             text-transform: uppercase;
             letter-spacing: 0.05em;
             color: {text_muted};
             font-weight: 600;
-            margin-bottom: 0.35rem;
+            margin-bottom: 0.3rem;
         }}
         .kpi-value {{
-            font-size: 1.65rem;
+            font-size: clamp(1.25rem, 2vw, 1.65rem);
             font-weight: 700;
             color: {text_main};
             line-height: 1.2;
         }}
         .kpi-sub {{
-            font-size: 0.8rem;
+            font-size: 0.78rem;
             color: {text_muted};
             margin-top: 0.25rem;
         }}
@@ -117,19 +125,29 @@ def inject_custom_css() -> None:
             display: inline-block;
             padding: 0.28rem 0.75rem;
             border-radius: 999px;
-            font-size: 0.8rem;
+            font-size: 0.78rem;
             font-weight: 600;
-            background-color: rgba(79, 70, 229, 0.14);
-            color: #6366F1;
+            background-color: {pill_bg};
+            color: {pill_fg};
             border: 1px solid rgba(99, 102, 241, 0.35);
-            margin-right: 0.5rem;
+            margin-right: 0.45rem;
+            margin-top: 0.25rem;
         }}
         .section-card {{
             background-color: {bg_card};
             border: 1px solid {border_col};
             border-radius: 14px;
-            padding: 1.25rem 1.35rem;
+            padding: 1.15rem 1.3rem;
             margin-bottom: 1rem;
+        }}
+        @media (max-width: 768px) {{
+            .block-container {{
+                padding-left: 1rem;
+                padding-right: 1rem;
+            }}
+            .saas-hero {{
+                padding: 1.35rem 1.2rem;
+            }}
         }}
         </style>
         """,
@@ -139,11 +157,14 @@ def inject_custom_css() -> None:
 
 def render_source_banner(summary: dict[str, Any]) -> None:
     """Display product metadata and clear review source provenance."""
-    source_key = summary.get("source_type", "")
+    source_key = str(summary.get("source_type", ""))
     source_label = SOURCE_LABELS.get(source_key, source_key or "Unknown Source")
-    source_detail = summary.get("source_detail") or source_label
-    model_name = summary.get("model_name", "Unknown")
-    dups = summary.get("duplicates_removed", 0)
+    source_detail = html.escape(str(summary.get("source_detail") or source_label))
+    model_name = html.escape(str(summary.get("model_name", "Unknown")))
+    product_name = html.escape(str(summary.get("product_name", "Product")))
+    platform_name = html.escape(str(summary.get("platform_name", "N/A")))
+    created_at = html.escape(str(summary.get("created_at", "Just now")))
+    dups = int(summary.get("duplicates_removed", 0))
     fallback_note = " (Offline Fallback)" if summary.get("used_fallback") else ""
 
     st.markdown(
@@ -151,10 +172,10 @@ def render_source_banner(summary: dict[str, Any]) -> None:
         <div class="section-card">
             <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.75rem;">
                 <div>
-                    <div style="font-size:1.25rem; font-weight:700;">{summary.get("product_name", "Product")}</div>
-                    <div style="font-size:0.9rem; opacity:0.8; margin-top:0.15rem;">
-                        Platform: <b>{summary.get("platform_name", "N/A")}</b> &nbsp;|&nbsp;
-                        Analyzed: {summary.get("created_at", "Just now")} &nbsp;|&nbsp;
+                    <div style="font-size:1.22rem; font-weight:700;">{product_name}</div>
+                    <div style="font-size:0.88rem; opacity:0.82; margin-top:0.15rem;">
+                        Platform: <b>{platform_name}</b> &nbsp;|&nbsp;
+                        Analyzed: {created_at} &nbsp;|&nbsp;
                         Duplicates Removed: <b>{dups}</b>
                     </div>
                 </div>
@@ -170,7 +191,7 @@ def render_source_banner(summary: dict[str, Any]) -> None:
 
 
 def render_kpi_cards(summary: dict[str, Any]) -> None:
-    """Render the 6 headline metric cards cleanly across 6 columns."""
+    """Render the 6 headline metric cards cleanly across responsive columns."""
     avg_rating = summary.get("average_rating")
     rating_display = f"{avg_rating:.2f} / 5" if avg_rating is not None else "N/A"
     rating_sub = "Customer star rating" if avg_rating is not None else "No star ratings provided"
@@ -201,6 +222,57 @@ def render_kpi_cards(summary: dict[str, Any]) -> None:
                 """,
                 unsafe_allow_html=True,
             )
+
+
+def render_history_selector(
+    key_prefix: str, allow_delete: bool = False
+) -> tuple[dict[str, Any], Any] | None:
+    """Render a saved-analysis selector and return the chosen (summary, df) bundle."""
+    init_db()
+    history = list_analysis_history(limit=50)
+    if not history:
+        return None
+
+    option_map = {
+        f"#{h['analysis_id']} · {h['product_name']} ({h['platform_name']} · {h['total_reviews']} reviews)": h[
+            "analysis_id"
+        ]
+        for h in history
+    }
+    labels = list(option_map.keys())
+    active_id = st.session_state.get("active_analysis_id")
+    default_idx = next(
+        (i for i, lbl in enumerate(labels) if option_map[lbl] == active_id), 0
+    )
+
+    if allow_delete:
+        col_sel, col_del = st.columns([4, 1])
+        with col_sel:
+            selected_label = st.selectbox(
+                "Select Saved Analysis",
+                labels,
+                index=default_idx,
+                key=f"{key_prefix}_history_select",
+            )
+        selected_id = option_map[selected_label]
+        with col_del:
+            st.write("")
+            st.write("")
+            if st.button("Delete Run", key=f"{key_prefix}_del_btn", use_container_width=True):
+                delete_analysis(selected_id)
+                st.session_state.pop("active_analysis_id", None)
+                st.rerun()
+    else:
+        selected_label = st.selectbox(
+            "Select Saved Analysis",
+            labels,
+            index=default_idx,
+            key=f"{key_prefix}_history_select",
+        )
+        selected_id = option_map[selected_label]
+
+    st.session_state["active_analysis_id"] = selected_id
+    return get_analysis_bundle(selected_id)
 
 
 def load_active_or_latest_analysis() -> tuple[dict[str, Any], Any] | None:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pandas as pd
 import plotly.express as px
 import streamlit as st
 
@@ -33,7 +32,7 @@ def render() -> None:
             "Analyze Sample Products for Comparison", type="primary"
         ):
             analyzer = get_cached_analyzer()
-            with st.spinner("Analyzing sample Amazon India & Flipkart products..."):
+            with st.spinner("Analyzing sample Amazon India, Flipkart, and Meesho products..."):
                 for item in samples[:3]:
                     raw = load_sample_reviews(item["product_name"])
                     run_sentiment_pipeline(
@@ -67,6 +66,9 @@ def render() -> None:
 
     selected_summaries = [option_map[lbl] for lbl in selected_labels]
     comp_df = build_comparison_table(selected_summaries)
+    comp_df["Display Label"] = (
+        "#" + comp_df["Analysis ID"].astype(str) + " · " + comp_df["Product"] + " (" + comp_df["Platform"] + ")"
+    )
 
     # Highlight top product by Overall Sentiment Score
     best_row = comp_df.sort_values("Sentiment Score (0-100)", ascending=False).iloc[0]
@@ -77,23 +79,26 @@ def render() -> None:
     )
 
     st.subheader("Side-by-Side Comparison Table")
-    st.dataframe(comp_df, use_container_width=True, hide_index=True)
+    table_view = comp_df.drop(columns=["Display Label"]).copy()
+    table_view["Average Rating"] = table_view["Average Rating"].apply(
+        lambda v: f"{float(v):.2f} / 5" if v is not None and str(v) != "nan" else "N/A"
+    )
+    st.dataframe(table_view, use_container_width=True, hide_index=True)
 
     template = get_plotly_template()
     c1, c2 = st.columns(2)
 
     with c1:
         melted = comp_df.melt(
-            id_vars=["Product", "Platform"],
+            id_vars=["Display Label", "Product", "Platform"],
             value_vars=["Positive %", "Neutral %", "Negative %"],
             var_name="Sentiment",
             value_name="Percentage",
         )
         melted["Sentiment"] = melted["Sentiment"].str.replace(" %", "", regex=False)
-        melted["Label"] = melted["Product"] + " (" + melted["Platform"] + ")"
         fig_pct = px.bar(
             melted,
-            x="Label",
+            x="Display Label",
             y="Percentage",
             color="Sentiment",
             barmode="group",
@@ -101,15 +106,13 @@ def render() -> None:
             title="Sentiment Breakdown Comparison (%)",
             template=template,
         )
-        fig_pct.update_layout(xaxis_title="")
+        fig_pct.update_layout(xaxis_title="", yaxis_range=[0, 100])
         st.plotly_chart(fig_pct, use_container_width=True)
 
     with c2:
-        score_df = comp_df.copy()
-        score_df["Label"] = score_df["Product"] + " (" + score_df["Platform"] + ")"
         fig_score = px.bar(
-            score_df,
-            x="Label",
+            comp_df,
+            x="Display Label",
             y="Sentiment Score (0-100)",
             color="Platform",
             text="Sentiment Score (0-100)",
@@ -119,9 +122,23 @@ def render() -> None:
         fig_score.update_layout(yaxis_range=[0, 100], xaxis_title="")
         st.plotly_chart(fig_score, use_container_width=True)
 
+    rated_comp = comp_df.dropna(subset=["Average Rating"]).copy()
+    if not rated_comp.empty:
+        fig_rat = px.bar(
+            rated_comp,
+            x="Display Label",
+            y="Average Rating",
+            color="Platform",
+            text="Average Rating",
+            title="Average Customer Star Rating Comparison (1–5★)",
+            template=template,
+        )
+        fig_rat.update_layout(yaxis_range=[0, 5], xaxis_title="")
+        st.plotly_chart(fig_rat, use_container_width=True)
+
     st.download_button(
         "Download Comparison Table (CSV)",
-        data=comp_df.to_csv(index=False).encode("utf-8-sig"),
+        data=table_view.to_csv(index=False).encode("utf-8-sig"),
         file_name="product_sentiment_comparison.csv",
         mime="text/csv",
     )

@@ -96,6 +96,88 @@ dashboard.render()
     assert not at.exception
 
 
+def test_comparison_explorer_analyze_and_about_pages_render(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{(tmp_path / 'all_pages.db').as_posix()}"
+    factory = init_db(db_url)
+    analyzer = SentimentAnalyzer(allow_fallback=True)
+    with patch.object(
+        analyzer, "_load_transformer_weights", side_effect=OSError("offline test")
+    ):
+        analyzer.load()
+
+    rev1 = parse_manual_reviews(
+        "[5] Superb screen!\n---\n[2] Weak speaker.",
+        product_name="Noise Watch",
+        platform_name="Flipkart",
+    )
+    rev2 = parse_manual_reviews(
+        "[4] Good comfort.\n---\n[1] Color faded fast.",
+        product_name="Noise Watch",
+        platform_name="Flipkart",
+    )
+    out1 = run_sentiment_pipeline(
+        raw_reviews=rev1,
+        product_name="Noise Watch",
+        platform_name="Flipkart",
+        source_type="manual_paste",
+        source_detail="Manual Paste 1",
+        analyzer=analyzer,
+        persist=True,
+        session_factory=factory,
+    )
+    run_sentiment_pipeline(
+        raw_reviews=rev2,
+        product_name="Noise Watch",
+        platform_name="Flipkart",
+        source_type="manual_paste",
+        source_detail="Manual Paste 2",
+        analyzer=analyzer,
+        persist=True,
+        session_factory=factory,
+    )
+
+    with patch("database.db._SESSION_FACTORY", factory):
+        # Comparison (even with identical product+platform names!)
+        at_comp = AppTest.from_string(
+            "import streamlit as st\nfrom pages import comparison\nst.session_state['theme_mode']='Dark'\ncomparison.render()",
+            default_timeout=60,
+        ).run()
+        assert not at_comp.exception
+
+        # Review Explorer with search & filters
+        at_exp = AppTest.from_string(
+            "import streamlit as st\nfrom pages import review_explorer\nst.session_state['theme_mode']='Light'\nreview_explorer.render()",
+            default_timeout=60,
+        )
+        at_exp.session_state["active_analysis_id"] = out1.analysis_id
+        at_exp.run()
+        assert not at_exp.exception
+
+        # Analyze Product with simulated 429 inline fallback
+        at_ana = AppTest.from_string(
+            "import streamlit as st\nfrom pages import analyze\nst.session_state['theme_mode']='Light'\nanalyze.render()",
+            default_timeout=60,
+        )
+        at_ana.session_state["last_adapter_result"] = AdapterResult(
+            status=RetrievalStatus.RESTRICTED_ACCESS,
+            platform="Flipkart",
+            product_id="SMWXYZ",
+            product_name="Noise Watch",
+            product_url="https://www.flipkart.com/noise-watch/p/itm1?pid=SMWXYZ",
+            http_status=429,
+            retry_after_seconds=60,
+            message="Flipkart rate-limited automated requests (HTTP 429).",
+        )
+        at_ana.run()
+        assert not at_ana.exception
+
+        # About page
+        at_about = AppTest.from_string(
+            "from pages import about\nabout.render()", default_timeout=60
+        ).run()
+        assert not at_about.exception
+
+
 def test_csv_and_manual_flipkart_pipeline_persists_to_sqlite(tmp_path: Path) -> None:
     db_url = f"sqlite:///{(tmp_path / 'flipkart_flow.db').as_posix()}"
     factory = init_db(db_url)

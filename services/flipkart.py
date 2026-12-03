@@ -57,11 +57,10 @@ class FlipkartAdapter(BasePlatformAdapter):
             "Accept": "application/json",
         }
         try:
-            resp = requests.get(
+            resp = self._http_get_with_transient_retry(
                 self._AFFILIATE_PRODUCT_URL,
-                params={"id": product_id},
                 headers=headers,
-                timeout=settings.http_timeout_seconds,
+                params={"id": product_id},
             )
             if resp.status_code != 200:
                 return None

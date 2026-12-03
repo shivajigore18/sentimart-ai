@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+
 import streamlit as st
 
 from database.db import init_db, list_analysis_history
@@ -101,9 +103,9 @@ def render() -> None:
                 st.markdown(
                     f"""
                     <div class="section-card">
-                        <div style="font-size:0.8rem; color:#6366F1; font-weight:600;">{item['platform_name']}</div>
-                        <div style="font-size:1.05rem; font-weight:700; margin:0.2rem 0;">{item['product_name']}</div>
-                        <div style="font-size:0.85rem; opacity:0.8;">{item['review_count']} sample reviews (English + Hinglish)</div>
+                        <div style="font-size:0.8rem; color:#6366F1; font-weight:600;">{html.escape(item['platform_name'])}</div>
+                        <div style="font-size:1.05rem; font-weight:700; margin:0.2rem 0;">{html.escape(item['product_name'])}</div>
+                        <div style="font-size:0.85rem; opacity:0.8;">{html.escape(item['review_count'])} sample reviews (English + Hinglish)</div>
                     </div>
                     """,
                     unsafe_allow_html=True,

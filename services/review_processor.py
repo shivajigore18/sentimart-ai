@@ -116,7 +116,7 @@ def _resolve_column_mapping(columns: list[str]) -> dict[str, str]:
 
 
 def _parse_rating(value: object) -> float | None:
-    """Parse numeric star rating in [1, 5] safely."""
+    """Parse numeric star rating in [1.0, 5.0] safely."""
     if value is None or (isinstance(value, float) and pd.isna(value)):
         return None
     text = str(value).strip()
@@ -126,7 +126,7 @@ def _parse_rating(value: object) -> float | None:
     if not match:
         return None
     val = float(match.group(1))
-    if 0.0 < val <= 5.0:
+    if 1.0 <= val <= 5.0:
         return round(val, 2)
     return None
 

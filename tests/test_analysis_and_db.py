@@ -120,6 +120,11 @@ def test_pipeline_and_sqlite_roundtrip(tmp_path: Path) -> None:
     )
     assert len(filtered) == 1
 
+    # Empty sentiment or rating lists must return 0 rows, not bypass filters
+    assert len(filter_reviews_df(loaded_df, sentiments=[])) == 0
+    assert len(filter_reviews_df(loaded_df, ratings=[])) == 0
+    assert len(filter_reviews_df(loaded_df, search_query="R3")) == 1
+
     comp = build_comparison_table([loaded_summary])
     assert len(comp) == 1
     assert comp.iloc[0]["Total Reviews"] == 2

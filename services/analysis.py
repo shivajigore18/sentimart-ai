@@ -163,10 +163,14 @@ def filter_reviews_df(
         return df
 
     filtered = df.copy()
-    if sentiments:
+    if sentiments is not None:
+        if len(sentiments) == 0:
+            return filtered.iloc[0:0]
         filtered = filtered[filtered["sentiment_label"].isin(sentiments)]
 
-    if ratings:
+    if ratings is not None:
+        if len(ratings) == 0:
+            return filtered.iloc[0:0]
         rating_mask = filtered["rating"].dropna().round().astype(int).isin(ratings)
         filtered = filtered.loc[rating_mask.reindex(filtered.index, fill_value=False)]
 
@@ -187,6 +191,14 @@ def filter_reviews_df(
             .str.lower()
             .str.contains(q, regex=False)
         )
+        if "cleaned_text" in filtered.columns:
+            text_match = text_match | filtered["cleaned_text"].fillna("").str.lower().str.contains(
+                q, regex=False
+            )
+        if "review_id" in filtered.columns:
+            text_match = text_match | filtered["review_id"].astype(str).str.lower().str.contains(
+                q, regex=False
+            )
         filtered = filtered[text_match]
 
     return filtered

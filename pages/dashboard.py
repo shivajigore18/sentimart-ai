@@ -13,15 +13,15 @@ import plotly.graph_objects as go
 import streamlit as st
 from wordcloud import WordCloud
 
-from database.db import delete_analysis, get_analysis_bundle, list_analysis_history
+from database.db import list_analysis_history
 from services.analysis import extract_sentiment_keywords, filter_reviews_df
 from services.base_adapter import RetrievalStatus
 from utils.ui_helpers import (
     SENTIMENT_COLORS,
     get_plotly_template,
     get_theme_mode,
-    load_active_or_latest_analysis,
     navigate_to,
+    render_history_selector,
     render_kpi_cards,
     render_source_banner,
 )
@@ -134,36 +134,7 @@ def render() -> None:
             navigate_to("analyze")
         return
 
-    option_map = {
-        f"#{h['analysis_id']} · {h['product_name']} ({h['platform_name']} · {h['total_reviews']} reviews)": h[
-            "analysis_id"
-        ]
-        for h in history
-    }
-    active_bundle = load_active_or_latest_analysis()
-    default_id = active_bundle[0]["analysis_id"] if active_bundle else history[0]["analysis_id"]
-    labels = list(option_map.keys())
-    default_idx = next(
-        (i for i, lbl in enumerate(labels) if option_map[lbl] == default_id), 0
-    )
-
-    col_sel, col_del = st.columns([4, 1])
-    with col_sel:
-        selected_label = st.selectbox(
-            "Select Saved Analysis", labels, index=default_idx, key="dash_history_select"
-        )
-    selected_id = option_map[selected_label]
-    st.session_state["active_analysis_id"] = selected_id
-
-    with col_del:
-        st.write("")
-        st.write("")
-        if st.button("Delete Run", use_container_width=True):
-            delete_analysis(selected_id)
-            st.session_state.pop("active_analysis_id", None)
-            st.rerun()
-
-    bundle = get_analysis_bundle(selected_id)
+    bundle = render_history_selector("dash", allow_delete=True)
     if bundle is None:
         st.error("Could not load selected analysis from SQLite.")
         return
@@ -238,6 +209,9 @@ def render() -> None:
     if filtered_df.empty:
         st.warning("No reviews match the active filters. Adjust filters above to inspect data.")
         return
+
+    if len(filtered_df) < len(df):
+        st.caption(f"Filtered view: showing **{len(filtered_df)}** of **{len(df)}** reviews.")
 
     template = get_plotly_template()
     is_dark = get_theme_mode() == "Dark"
@@ -385,23 +359,26 @@ def render() -> None:
 
     # Review-level table
     st.subheader("Review-Level Sentiment Classifications")
-    display_cols = [
-        "review_id",
-        "review_title",
-        "review_description",
-        "sentiment_label",
-        "confidence_score",
-        "rating",
-        "review_date",
-    ]
+    table_df = filtered_df[
+        [
+            "review_id",
+            "review_title",
+            "review_description",
+            "sentiment_label",
+            "confidence_score",
+            "rating",
+            "review_date",
+        ]
+    ].copy()
+    table_df["confidence_score"] = (table_df["confidence_score"] * 100.0).round(1)
     st.dataframe(
-        filtered_df[display_cols].rename(
+        table_df.rename(
             columns={
                 "review_id": "Review ID",
                 "review_title": "Title",
                 "review_description": "Original Review",
                 "sentiment_label": "Predicted Sentiment",
-                "confidence_score": "Confidence",
+                "confidence_score": "Confidence (%)",
                 "rating": "Star Rating",
                 "review_date": "Date",
             }
